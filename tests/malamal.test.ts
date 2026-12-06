@@ -1,0 +1,337 @@
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  claimFirstRunAdminPassword,
+  loginAdminWithPassword,
+  updateClaimedAdminPassword,
+  verifyAdminToken,
+} from '../src/server/adminAuth.ts';
+import {
+  deleteUploadedApk,
+  getApkStatus,
+  isValidApkZipBuffer,
+  sanitizeApkFileName,
+  saveUploadedApk,
+} from '../src/server/apkStorage.ts';
+import { findBestCandyMove } from '../src/shared/candyEngine.ts';
+import {
+  applyLudoMove,
+  createInitialLudoState,
+  gameEngine,
+  getLegalLudoTokens,
+  signReceipt,
+  verifyReceipt,
+} from '../src/server/gameEngine.ts';
+import { buildDirectoryZipBuffer } from '../src/server/zipBuilder.ts';
+import {
+  createInitialChessState,
+  getLegalMovesForSquare,
+  makeChessMove,
+  pickBotChessMove,
+} from '../src/games/chessEngine.ts';
+
+describe('MALAMAL 365 Server-Authoritative Engine', () => {
+  it('Ludo requires a 6 to launch from yard and handles opponent capture', () => {
+    const state = createInitialLudoState();
+    expect(getLegalLudoTokens(state, 0, 4)).toEqual([]);
+    expect(getLegalLudoTokens(state, 0, 6)).toEqual([0, 1, 2, 3]);
+
+    // Put seat 0 at progress 14 (global 14, non-safe) and seat 1 at progress 1 (global 14)
+    state.tokens[0][0] = 10;
+    state.tokens[1][0] = 1; // global tile 14
+    state.lastDice = 4;
+    state.mustRoll = false;
+
+    const res = applyLudoMove(state, 0, 0, 2);
+    expect(res.error).toBeUndefined();
+    expect(res.nextState.tokens[0][0]).toBe(14);
+    expect(res.nextState.tokens[1][0]).toBe(-1); // captured back to yard
+    expect(res.nextTurnSeat).toBe(0); // bonus turn on capture
+  });
+
+  it('Chess generates 20 legal opening moves for White and detects checkmate', () => {
+    const chess = createInitialChessState();
+    let totalMoves = 0;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        totalMoves += getLegalMovesForSquare(chess, r, c).length;
+      }
+    }
+    expect(totalMoves).toBe(20);
+
+    // Fool's Mate sequence: f3, e5, g4, Qh4#
+    let s = makeChessMove(chess, [6, 5], [5, 5]);
+    s = makeChessMove(s, [1, 4], [3, 4]);
+    s = makeChessMove(s, [6, 6], [4, 6]);
+    s = makeChessMove(s, [0, 3], [4, 7]);
+    expect(s.winner).toBe('b');
+    expect(s.inCheck).toBe(true);
+    expect(pickBotChessMove(chess)).not.toBeNull();
+  });
+
+  it('HMAC settlement receipt verifies valid payloads and rejects tampering', () => {
+    const receipt = signReceipt({
+      uid: 'user_abc',
+      action: 'ludo_win',
+      gameId: 'ludo',
+      netCoins: 180,
+      rankPointsDelta: 30,
+      won: true,
+      summary: 'Won Royal Ludo',
+    });
+    expect(verifyReceipt(receipt)).toBe(true);
+    expect(verifyReceipt({ ...receipt, netCoins: 99999 })).toBe(false);
+  });
+
+  it('Fantasy Cricket enforces 11 players and 100 credit cap', () => {
+    const validIds = ['fp_1', 'fp_3', 'fp_4', 'fp_5', 'fp_6', 'fp_8', 'fp_9', 'fp_11', 'fp_13', 'fp_14', 'fp_18'];
+    const ok = gameEngine.evaluateFantasySquad('u1', validIds, 'fp_1', 'fp_5', 100);
+    expect(ok.ok).toBe(true);
+    expect(ok.totalPoints).toBeGreaterThan(0);
+
+    const invalid = gameEngine.evaluateFantasySquad('u1', validIds.slice(0, 9), 'fp_2', 'fp_7', 100);
+    expect(invalid.ok).toBe(false);
+  });
+
+  it('Arcade anti-cheat rejects impossible score rates', () => {
+    const sid = gameEngine.startArcadeSession('u_arc', 20);
+    const cheat = gameEngine.submitArcadeScore('u_arc', sid, 999999, 32);
+    expect(cheat.ok).toBe(false);
+  });
+
+  it('Admin Auth handles first-run password claim, scrypt login, token verification, and password update', () => {
+    const claimed = claimFirstRunAdminPassword('parvezawz@gmail.com', 'SecretPass123!');
+    expect(claimed.ok).toBe(true);
+    expect(claimed.token?.startsWith('adm.')).toBe(true);
+    expect(verifyAdminToken(claimed.token || '')?.email).toBe('parvezawz@gmail.com');
+
+    const duplicate = claimFirstRunAdminPassword('other@example.com', 'AnotherPass123!');
+    expect(duplicate.ok).toBe(false);
+
+    const badLogin = loginAdminWithPassword('parvezawz@gmail.com', 'WrongPassword!');
+    expect(badLogin.ok).toBe(false);
+
+    const goodLogin = loginAdminWithPassword('parvezawz@gmail.com', 'SecretPass123!');
+    expect(goodLogin.ok).toBe(true);
+
+    const updated = updateClaimedAdminPassword('SecretPass123!', 'UpdatedPass456!');
+    expect(updated.ok).toBe(true);
+
+    const oldAfterUpdate = loginAdminWithPassword('parvezawz@gmail.com', 'SecretPass123!');
+    expect(oldAfterUpdate.ok).toBe(false);
+
+    const newAfterUpdate = loginAdminWithPassword('parvezawz@gmail.com', 'UpdatedPass456!');
+    expect(newAfterUpdate.ok).toBe(true);
+  });
+
+  it('Packages Flutter Android APK kit into a valid PKZIP archive', () => {
+    const flutterDir = path.resolve(process.cwd(), 'deliverables', 'flutter_app');
+    const zipBuf = buildDirectoryZipBuffer(flutterDir, 'malamal365-android-apk-kit');
+    expect(zipBuf.subarray(0, 2).toString('utf8')).toBe('PK');
+    expect(zipBuf.byteLength).toBeGreaterThan(2000);
+  });
+
+  it('Validates, stores, reads, and deletes Android APK releases safely', () => {
+    expect(sanitizeApkFileName('../evil/path/my-build')).toBe('my-build.apk');
+    expect(isValidApkZipBuffer(Buffer.from('not-a-zip-binary'))).toBe(false);
+
+    const fakeApk = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(128, 0x41)]);
+    expect(isValidApkZipBuffer(fakeApk)).toBe(true);
+
+    const saved = saveUploadedApk({
+      buffer: fakeApk,
+      fileName: 'malamal-v2.apk',
+      version: '2.1.0',
+      releaseNotes: 'Unit test APK release',
+      uploadedBy: 'admin_test',
+    });
+    expect(saved.ok).toBe(true);
+    expect(saved.meta?.sha256).toHaveLength(64);
+    expect(getApkStatus().available).toBe(true);
+    expect(getApkStatus().version).toBe('2.1.0');
+
+    deleteUploadedApk();
+    expect(getApkStatus().available).toBe(false);
+  });
+
+  it('Supports Admin live game configuration, global broadcasts, and closing rooms', () => {
+    const original = gameEngine.gameConfigs.find((g) => g.id === 'chess');
+    const prevFee = original?.entryFee ?? 50;
+
+    const updated = gameEngine.updateGameConfig('chess', { entryFee: 75, rewardMultiplier: 2.5 }, 'admin_test');
+    expect(updated.ok).toBe(true);
+    expect(updated.game?.entryFee).toBe(75);
+    expect(updated.game?.rewardMultiplier).toBe(2.5);
+
+    // Restore original entryFee
+    gameEngine.updateGameConfig('chess', { entryFee: prevFee, rewardMultiplier: original?.rewardMultiplier ?? 1.9 }, 'admin_test');
+
+    const broadcast = gameEngine.publishBroadcast('Test Notice', 'Maintenance complete', 'system', 'admin_test');
+    expect(broadcast.title).toBe('Test Notice');
+    expect(gameEngine.announcements[0]?.id).toBe(broadcast.id);
+
+    const room = gameEngine.createRoom('ludo', 'host_u1', 'Host', 'multiplayer', true);
+    const closed = gameEngine.closeRoomByAdmin(room.roomCode, 'admin_test');
+    expect(closed.ok).toBe(true);
+    expect(gameEngine.rooms.has(room.roomCode)).toBe(false);
+  });
+
+  it('Creates and resolves player Help & Support tickets cleanly', () => {
+    const created = gameEngine.createSupportTicket({
+      userId: 'player_1',
+      displayName: 'Test Player',
+      userEmail: 'player1@example.com',
+      category: 'apk_install',
+      priority: 'high',
+      subject: 'Need APK install help',
+      message: 'How do I allow unknown sources on Android 14?',
+    });
+    expect(created.ok).toBe(true);
+    expect(created.ticket?.status).toBe('open');
+
+    const replied = gameEngine.replySupportTicket({
+      ticketId: created.ticket!.id,
+      status: 'resolved',
+      adminReply: 'Enable Install Unknown Apps in Android Settings -> Browser.',
+      repliedBy: 'parvezawz@gmail.com',
+    });
+    expect(replied.ok).toBe(true);
+    expect(replied.ticket?.status).toBe('resolved');
+    expect(replied.ticket?.adminReply).toContain('Android Settings');
+  });
+
+  it('Supports 3-player and 4-player Ludo rooms and cycles turns cleanly', () => {
+    const room4 = gameEngine.createRoom('ludo', 'p1', 'Player 1', 'multiplayer', true, 4);
+    expect(room4.maxPlayers).toBe(4);
+    expect(room4.status).toBe('waiting');
+
+    gameEngine.joinRoom(room4.roomCode, 'p2', 'Player 2');
+    gameEngine.joinRoom(room4.roomCode, 'p3', 'Player 3');
+    expect(room4.status).toBe('waiting');
+
+    const full = gameEngine.joinRoom(room4.roomCode, 'p4', 'Player 4');
+    expect(full.room?.status).toBe('active');
+    expect(full.room?.players).toHaveLength(4);
+
+    const state = createInitialLudoState();
+    state.tokens[0][0] = 5;
+    state.lastDice = 3;
+    state.mustRoll = false;
+    const step = applyLudoMove(state, 0, 0, 4);
+    expect(step.nextTurnSeat).toBe(1);
+
+    state.tokens[3][0] = 5;
+    state.lastDice = 4;
+    state.mustRoll = false;
+    const wrap = applyLudoMove(state, 3, 0, 4);
+    expect(wrap.nextTurnSeat).toBe(0);
+  });
+
+  it('Deals server-authoritative Andar Bahar rounds and handles 2-Player Candy Crush swaps', () => {
+    const ab = gameEngine.playAndarBaharRound('u_ab', 'andar', 100);
+    expect(ab.ok).toBe(true);
+    expect(ab.dealtCards && ab.dealtCards.length).toBeGreaterThan(0);
+    const lastCard = ab.dealtCards![ab.dealtCards!.length - 1];
+    expect(lastCard.rank).toBe(ab.joker?.rank);
+    expect(verifyReceipt(ab.receipt!)).toBe(true);
+
+    const candyRoom = gameEngine.createRoom('candy_crush', 'c_p1', 'Candy 1', 'multiplayer', true, 2);
+    gameEngine.joinRoom(candyRoom.roomCode, 'c_p2', 'Candy 2');
+    expect(candyRoom.status).toBe('active');
+
+    const board = (candyRoom.gameState as { board: number[][] }).board;
+    const move = findBestCandyMove(board);
+    expect(move).not.toBeNull();
+
+    const swapRes = gameEngine.handleCandyAction(
+      candyRoom.roomCode,
+      'c_p1',
+      move!.r1,
+      move!.c1,
+      move!.r2,
+      move!.c2
+    );
+    expect(swapRes.error).toBeUndefined();
+    expect(swapRes.steps && swapRes.steps.length).toBeGreaterThanOrEqual(1);
+    expect(candyRoom.players[0].score).toBeGreaterThan(0);
+  });
+
+  it('Validates Colour Prediction combo picks (colour, big/small, number) and rejects invalid picks', () => {
+    gameEngine.colourRound.secondsLeft = 12;
+    gameEngine.colourRound.phase = 'open';
+    expect(gameEngine.colourRound.roundDurationSec).toBe(40);
+    expect(gameEngine.numberRound.roundDurationSec).toBe(40);
+    expect(gameEngine.andarBaharRound.roundDurationSec).toBe(40);
+
+    const okColour = gameEngine.placePredictionBet('u_pred', 'colour_game', 'emerald', 50);
+    expect(okColour.ok).toBe(true);
+
+    const okSize = gameEngine.placePredictionBet('u_pred', 'colour_game', 'big', 100);
+    expect(okSize.ok).toBe(true);
+
+    const okNum = gameEngine.placePredictionBet('u_pred', 'colour_game', '5', 25);
+    expect(okNum.ok).toBe(true);
+
+    const badPick = gameEngine.placePredictionBet('u_pred', 'colour_game', 'invalid_colour', 50);
+    expect(badPick.ok).toBe(false);
+  });
+
+  it('Enforces highest-bet-loses settlement in Andar Bahar, Colour Prediction, and Number Prediction', async () => {
+    const cryptoNode = await import('node:crypto');
+
+    // 1. Andar Bahar: Paid quick deal forces staked side to lose with authentic card match
+    const paidAb = gameEngine.playAndarBaharRound('u_ab_high', 'andar', 500);
+    expect(paidAb.ok).toBe(true);
+    expect(paidAb.winningSide).toBe('bahar');
+    expect(paidAb.won).toBe(false);
+    expect(paidAb.payout).toBe(0);
+    const lastAbCard = paidAb.dealtCards![paidAb.dealtCards!.length - 1];
+    expect(lastAbCard.rank).toBe(paidAb.joker?.rank);
+    expect(lastAbCard.side).toBe('bahar');
+
+    // 2. Andar Bahar Live Pool: Higher pool side loses
+    gameEngine.andarBaharRound.secondsLeft = 12;
+    gameEngine.andarBaharRound.phase = 'open';
+    gameEngine.placeAndarBaharBet('u_ab_p1', 'andar', 500);
+    gameEngine.placeAndarBaharBet('u_ab_p2', 'bahar', 100);
+    gameEngine.settleAndarBaharRound();
+    expect(gameEngine.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
+
+    gameEngine.andarBaharRound.secondsLeft = 12;
+    gameEngine.andarBaharRound.phase = 'open';
+    gameEngine.placeAndarBaharBet('u_ab_p3', 'andar', 150);
+    gameEngine.placeAndarBaharBet('u_ab_p4', 'bahar', 600);
+    gameEngine.settleAndarBaharRound();
+    expect(gameEngine.andarBaharRound.lastSettled?.winningSide).toBe('andar');
+
+    // 3. Colour Prediction: Clear previous round bets then verify Emerald (500) loses against Crimson (100) & Violet (100)
+    gameEngine.settleRound('colour_game');
+    gameEngine.colourRound.secondsLeft = 12;
+    gameEngine.colourRound.phase = 'open';
+    gameEngine.placePredictionBet('u_cp1', 'colour_game', 'emerald', 500);
+    gameEngine.placePredictionBet('u_cp2', 'colour_game', 'crimson', 100);
+    gameEngine.placePredictionBet('u_cp3', 'colour_game', 'violet', 100);
+    gameEngine.settleRound('colour_game');
+    const settledCol = gameEngine.colourRound.lastSettled!;
+    expect(settledCol.colour).toBe('crimson'); // 200 liability < 450 (violet) < 1000 (emerald)
+    const colSha = cryptoNode.createHash('sha256').update(settledCol.seedReveal).digest('hex');
+    expect(colSha).toBe(settledCol.seedHash);
+
+    // 4. Number Prediction: #7 (500) loses against all other digits (50 each), and Big (500) loses against Small (100)
+    gameEngine.settleRound('number_game');
+    gameEngine.numberRound.secondsLeft = 12;
+    gameEngine.numberRound.phase = 'open';
+    for (let d = 0; d <= 9; d++) {
+      gameEngine.placePredictionBet(`u_np_${Math.floor(d / 5)}`, 'number_game', String(d), d === 7 ? 500 : 50);
+    }
+    gameEngine.settleRound('number_game');
+    expect(gameEngine.numberRound.lastSettled?.number).not.toBe(7);
+
+    gameEngine.numberRound.secondsLeft = 12;
+    gameEngine.numberRound.phase = 'open';
+    gameEngine.placePredictionBet('u_size_1', 'number_game', 'big', 500);
+    gameEngine.placePredictionBet('u_size_2', 'number_game', 'small', 100);
+    gameEngine.settleRound('number_game');
+    expect(gameEngine.numberRound.lastSettled!.number).toBeLessThan(5);
+  });
+});

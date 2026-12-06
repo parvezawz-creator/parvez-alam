@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_lobby"
+        android:icon="@drawable/ic_nav_home"
+        android:title="Lobby" />
+    <item
+        android:id="@+id/nav_predict"
+        android:icon="@drawable/ic_nav_predict"
+        android:title="40s Predict" />
+    <item
+        android:id="@+id/nav_andar_bahar"
+        android:icon="@drawable/ic_nav_cards"
+        android:title="Andar Bahar" />
+    <item
+        android:id="@+id/nav_cloud"
+        android:icon="@drawable/ic_nav_share"
+        android:title="Cloud &amp; Share" />
+</menu>

@@ -1,0 +1,81 @@
+import { Award, History } from 'lucide-react';
+import { usePlatform } from '../context/PlatformContext.tsx';
+
+export function LeaderboardView() {
+  const { leaderboard, matches, user } = usePlatform();
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-2">
+      <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+        <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+          <Award className="h-5 w-5 text-amber-400" />
+          <h3 className="font-display text-lg font-semibold text-white">Global Arena Standings</h3>
+        </div>
+        <div className="mt-3 overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 text-slate-400">
+                <th className="py-2.5 pr-3 font-medium">Rank</th>
+                <th className="py-2.5 pr-3 font-medium">Player</th>
+                <th className="py-2.5 pr-3 text-right font-medium">Wins</th>
+                <th className="py-2.5 pr-3 text-right font-medium">Matches</th>
+                <th className="py-2.5 text-right font-medium">Points</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {leaderboard.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="py-6 text-center text-slate-500">
+                    Sign in and complete matches to appear on the live leaderboard.
+                  </td>
+                </tr>
+              ) : (
+                leaderboard.map((p, idx) => (
+                  <tr key={p.uid} className={p.uid === user?.uid ? 'bg-sky-500/10' : 'hover:bg-slate-800/30'}>
+                    <td className="py-2.5 pr-3 font-mono font-bold text-amber-300">#{idx + 1}</td>
+                    <td className="py-2.5 pr-3 font-medium text-slate-100">{p.displayName}</td>
+                    <td className="py-2.5 pr-3 text-right font-mono text-emerald-400">{p.wins}</td>
+                    <td className="py-2.5 pr-3 text-right font-mono text-slate-300">{p.gamesPlayed}</td>
+                    <td className="py-2.5 text-right font-mono font-semibold text-sky-400">{p.rankPoints}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+        <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+          <History className="h-5 w-5 text-sky-400" />
+          <h3 className="font-display text-lg font-semibold text-white">Your Recent Match History</h3>
+        </div>
+        <div className="mt-3 space-y-2.5">
+          {matches.length === 0 ? (
+            <p className="py-6 text-center text-xs text-slate-500">
+              No completed matches yet. Launch any game from the lobby to record server-verified match results.
+            </p>
+          ) : (
+            matches.map((m) => (
+              <div key={m.id} className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#080d22] px-3.5 py-2.5 text-xs">
+                <div>
+                  <p className="font-semibold text-slate-100">{m.summary}</p>
+                  <p className="mt-0.5 text-slate-400">
+                    {m.gameId.replace('_', ' ')} · {m.mode} · Room {m.roomCode}
+                  </p>
+                </div>
+                <span
+                  className={`font-mono font-bold ${
+                    m.winnerUid === user?.uid ? 'text-emerald-400' : 'text-slate-400'
+                  }`}
+                >
+                  {m.winnerUid === user?.uid ? `+${m.potCoins}` : 'Completed'}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

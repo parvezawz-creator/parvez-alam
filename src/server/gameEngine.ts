@@ -1,0 +1,1561 @@
+import crypto from 'node:crypto';
+import {
+  type CandyCascadeStep,
+  type CandyDuelState,
+  createInitialCandyDuelState,
+  resolveCandySwap,
+} from '../shared/candyEngine.ts';
+import { DEFAULT_GAME_CONFIGS, FANTASY_PLAYER_POOL } from '../shared/catalog.ts';
+import type {
+  AndarBaharCard,
+  AndarBaharRoundState,
+  CricketLiveMatchState,
+  GameConfig,
+  GameId,
+  MultiplayerRoomState,
+  NotificationItem,
+  PredictionRoundState,
+  QuizQuestionPublic,
+  RoomPlayer,
+  SecurityLogItem,
+  SignedReceipt,
+  SupportTicket,
+  SupportTicketCategory,
+  SupportTicketPriority,
+  SupportTicketStatus,
+} from '../shared/types.ts';
+import { QUIZ_BANK } from './quizBank.ts';
+
+const RECEIPT_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+
+export function signReceipt(payload: Omit<SignedReceipt, 'receiptId' | 'issuedAt' | 'signature'>): SignedReceipt {
+  const receiptId = `rcpt_${crypto.randomBytes(8).toString('hex')}`;
+  const issuedAt = Date.now();
+  const body = JSON.stringify({ ...payload, receiptId, issuedAt });
+  const signature = crypto.createHmac('sha256', RECEIPT_SECRET).update(body).digest('hex');
+  return {
+    ...payload,
+    receiptId,
+    issuedAt,
+    signature,
+  };
+}
+
+export function verifyReceipt(receipt: SignedReceipt): boolean {
+  const { signature, ...rest } = receipt;
+  const expected = crypto.createHmac('sha256', RECEIPT_SECRET).update(JSON.stringify(rest)).digest('hex');
+  try {
+    return crypto.timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(expected, 'hex'));
+  } catch {
+    return false;
+  }
+}
+
+// ============================================================================
+// LUDO SERVER-AUTHORITATIVE ENGINE
+// ============================================================================
+export const LUDO_SAFE_INDICES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+
+export interface LudoState {
+  tokens: Record<number, number[]>; // seat -> 4 token progress (-1 yard, 0..51 track, 52..56 home stretch, 57 finished)
+  lastDice: number | null;
+  mustRoll: boolean;
+  consecutiveSixes: number;
+  lastEvent: string;
+}
+
+export function createInitialLudoState(): LudoState {
+  return {
+    tokens: {
+      0: [-1, -1, -1, -1],
+      1: [-1, -1, -1, -1],
+      2: [-1, -1, -1, -1],
+      3: [-1, -1, -1, -1],
+    },
+    lastDice: null,
+    mustRoll: true,
+    consecutiveSixes: 0,
+    lastEvent: 'Match started. Seat 1 rolls first.',
+  };
+}
+
+export function ludoGlobalTile(seat: number, progress: number): number | null {
+  if (progress < 0 || progress >= 52) return null;
+  const startOffsets = [0, 13, 26, 39];
+  return (startOffsets[seat % 4] + progress) % 52;
+}
+
+export function getLegalLudoTokens(state: LudoState, seat: number, dice: number): number[] {
+  const list = state.tokens[seat] || [-1, -1, -1, -1];
+  const legal: number[] = [];
+  for (let i = 0; i < 4; i++) {
+    const pos = list[i];
+    if (pos === -1 && dice === 6) {
+      legal.push(i);
+    } else if (pos >= 0 && pos + dice <= 57) {
+      legal.push(i);
+    }
+  }
+  return legal;
+}
+
+export function applyLudoMove(
+  state: LudoState,
+  seat: number,
+  tokenIndex: number,
+  playerCount: number
+): { nextState: LudoState; nextTurnSeat: number; winnerSeat: number | null; error?: string } {
+  if (state.mustRoll || state.lastDice === null) {
+    return { nextState: state, nextTurnSeat: seat, winnerSeat: null, error: 'Roll dice before moving a token.' };
+  }
+  const dice = state.lastDice;
+  const legal = getLegalLudoTokens(state, seat, dice);
+  if (!legal.includes(tokenIndex)) {
+    return { nextState: state, nextTurnSeat: seat, winnerSeat: null, error: 'Illegal token selection for current roll.' };
+  }
+
+  const nextTokens: Record<number, number[]> = {
+    0: [...state.tokens[0]],
+    1: [...state.tokens[1]],
+    2: [...state.tokens[2]],
+    3: [...state.tokens[3]],
+  };
+
+  const currentPos = nextTokens[seat][tokenIndex];
+  const newPos = currentPos === -1 ? 0 : currentPos + dice;
+  nextTokens[seat][tokenIndex] = newPos;
+
+  let captured = false;
+  const landedGlobal = ludoGlobalTile(seat, newPos);
+  if (landedGlobal !== null && !LUDO_SAFE_INDICES.has(landedGlobal)) {
+    for (let otherSeat = 0; otherSeat < playerCount; otherSeat++) {
+      if (otherSeat === seat) continue;
+      for (let j = 0; j < 4; j++) {
+        const oppPos = nextTokens[otherSeat][j];
+        const oppGlobal = ludoGlobalTile(otherSeat, oppPos);
+        if (oppGlobal === landedGlobal) {
+          nextTokens[otherSeat][j] = -1;
+          captured = true;
+        }
+      }
+    }
+  }
+
+  const won = nextTokens[seat].every((p) => p === 57);
+  const bonusTurn = dice === 6 || captured || newPos === 57;
+  const nextTurnSeat = won ? seat : bonusTurn ? seat : (seat + 1) % playerCount;
+
+  const eventParts = [`Seat ${seat + 1} moved token #${tokenIndex + 1} (${dice})`];
+  if (captured) eventParts.push('captured an opponent!');
+  if (newPos === 57) eventParts.push('reached Home!');
+  if (won) eventParts.push(`Seat ${seat + 1} WINS!`);
+
+  return {
+    nextState: {
+      tokens: nextTokens,
+      lastDice: null,
+      mustRoll: !won,
+      consecutiveSixes: bonusTurn && dice === 6 ? state.consecutiveSixes : 0,
+      lastEvent: eventParts.join(' · '),
+    },
+    nextTurnSeat,
+    winnerSeat: won ? seat : null,
+  };
+}
+
+// ============================================================================
+// SERVER ENGINE SINGLETON STATE
+// ============================================================================
+class MalamalServerEngine {
+  rooms = new Map<string, MultiplayerRoomState>();
+  matchmakingQueues = new Map<string, string>(); // `${gameId}:${maxPlayers}` -> waiting roomCode
+  arcadeSessions = new Map<string, { uid: string; startedAt: number; entryFee: number }>();
+  quizSessions = new Map<
+    string,
+    {
+      uid: string;
+      questionIds: string[];
+      currentIndex: number;
+      score: number;
+      streak: number;
+      correctCount: number;
+      answered: Set<string>;
+      entryFee: number;
+    }
+  >();
+  securityLogs: SecurityLogItem[] = [];
+  rateBuckets = new Map<string, number[]>();
+  gameConfigs: GameConfig[] = DEFAULT_GAME_CONFIGS.map((g) => ({ ...g }));
+  announcements: NotificationItem[] = [];
+  supportTickets: SupportTicket[] = [];
+
+  // Timed prediction rounds & Andar Bahar pool round
+  colourRound: PredictionRoundState;
+  numberRound: PredictionRoundState;
+  andarBaharRound: AndarBaharRoundState;
+  private colourSeed = '';
+  private numberSeed = '';
+  activeBets = new Map<string, Array<{ uid: string; gameId: 'colour_game' | 'number_game'; pick: string; stake: number }>>();
+  andarBaharBets = new Map<string, Array<{ uid: string; pick: 'andar' | 'bahar'; stake: number }>>();
+
+  // Live Cricket scoreboard
+  cricketLive: CricketLiveMatchState;
+  cricketPollPicks = new Map<string, Array<{ uid: string; pick: string }>>();
+
+  private listeners = new Set<(event: { type: string; payload: unknown; roomCode?: string }) => void>();
+
+  constructor() {
+    this.colourRound = this.createNewRound('colour_game', []);
+    this.numberRound = this.createNewRound('number_game', []);
+    this.andarBaharRound = this.createNewAndarBaharRound([]);
+    this.cricketLive = this.createInitialCricketMatch();
+    this.startSchedulers();
+  }
+
+  subscribe(listener: (event: { type: string; payload: unknown; roomCode?: string }) => void): () => void {
+    this.listeners.add(listener);
+    return () => this.listeners.delete(listener);
+  }
+
+  private emit(event: { type: string; payload: unknown; roomCode?: string }) {
+    for (const listener of this.listeners) {
+      listener(event);
+    }
+  }
+
+  logSecurity(actorUid: string, eventType: string, severity: 'info' | 'warning' | 'critical', details: string) {
+    const entry: SecurityLogItem = {
+      id: `sec_${crypto.randomBytes(6).toString('hex')}`,
+      actorUid,
+      eventType,
+      severity,
+      details,
+      createdAt: new Date().toISOString(),
+    };
+    this.securityLogs.unshift(entry);
+    if (this.securityLogs.length > 200) {
+      this.securityLogs.pop();
+    }
+    this.emit({ type: 'security:log', payload: entry });
+  }
+
+  checkRateLimit(uid: string, limit = 60, windowMs = 10000): boolean {
+    const now = Date.now();
+    const history = (this.rateBuckets.get(uid) || []).filter((ts) => now - ts < windowMs);
+    history.push(now);
+    this.rateBuckets.set(uid, history);
+    if (history.length > limit) {
+      this.logSecurity(uid, 'RATE_LIMIT_EXCEEDED', 'warning', `Exceeded ${limit} actions in ${windowMs}ms`);
+      return false;
+    }
+    return true;
+  }
+
+  // --------------------------------------------------------------------------
+  // ADMIN CONTROL OPERATIONS
+  // --------------------------------------------------------------------------
+  updateGameConfig(
+    gameId: GameId,
+    patch: { enabled?: boolean; entryFee?: number; rewardMultiplier?: number },
+    actor: string
+  ): { ok: boolean; game?: GameConfig; error?: string } {
+    const idx = this.gameConfigs.findIndex((g) => g.id === gameId);
+    if (idx === -1) return { ok: false, error: 'Unknown game module.' };
+    const current = this.gameConfigs[idx];
+    const next: GameConfig = {
+      ...current,
+      enabled: typeof patch.enabled === 'boolean' ? patch.enabled : current.enabled,
+      entryFee:
+        typeof patch.entryFee === 'number' && Number.isFinite(patch.entryFee)
+          ? Math.max(0, Math.min(10000, Math.round(patch.entryFee)))
+          : current.entryFee,
+      rewardMultiplier:
+        typeof patch.rewardMultiplier === 'number' && Number.isFinite(patch.rewardMultiplier)
+          ? Math.max(1, Math.min(20, Number(patch.rewardMultiplier.toFixed(1))))
+          : current.rewardMultiplier,
+    };
+    this.gameConfigs[idx] = next;
+    this.logSecurity(
+      actor,
+      'ADMIN_GAME_CONFIG_UPDATED',
+      'info',
+      `${next.name}: enabled=${next.enabled}, entry=${next.entryFee}, mult=${next.rewardMultiplier}x`
+    );
+    this.emit({ type: 'games:config_update', payload: { games: this.gameConfigs } });
+    return { ok: true, game: next };
+  }
+
+  closeRoomByAdmin(roomCode: string, actor: string): { ok: boolean; error?: string } {
+    const code = roomCode.trim().toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room) return { ok: false, error: 'Room not found.' };
+    room.status = 'completed';
+    room.updatedAt = Date.now();
+    const queueKey = `${room.gameId}:${room.maxPlayers ?? 2}`;
+    if (this.matchmakingQueues.get(queueKey) === code) {
+      this.matchmakingQueues.delete(queueKey);
+    }
+    this.emit({ type: 'room:state', payload: room, roomCode: code });
+    this.rooms.delete(code);
+    this.logSecurity(actor, 'ADMIN_ROOM_CLOSED', 'warning', `Admin closed room ${code} (${room.gameId})`);
+    return { ok: true };
+  }
+
+  publishBroadcast(
+    title: string,
+    message: string,
+    category: 'system' | 'reward' | 'tournament' | 'security',
+    actor: string
+  ): NotificationItem {
+    const item: NotificationItem = {
+      id: `notif_${crypto.randomBytes(5).toString('hex')}`,
+      targetUid: 'ALL',
+      title: title.trim().slice(0, 100),
+      message: message.trim().slice(0, 400),
+      category,
+      read: false,
+      createdAt: new Date().toISOString(),
+    };
+    this.announcements.unshift(item);
+    if (this.announcements.length > 20) this.announcements.pop();
+    this.logSecurity(actor, 'ADMIN_BROADCAST_SENT', 'info', `${item.title}: ${item.message}`);
+    this.emit({ type: 'notification:new', payload: item });
+    return item;
+  }
+
+  createSupportTicket(params: {
+    id?: string;
+    userId: string;
+    displayName: string;
+    userEmail: string;
+    category: SupportTicketCategory;
+    priority: SupportTicketPriority;
+    subject: string;
+    message: string;
+  }): { ok: boolean; ticket?: SupportTicket; error?: string } {
+    const subject = params.subject.trim().slice(0, 120);
+    const message = params.message.trim().slice(0, 1000);
+    if (subject.length < 3) {
+      return { ok: false, error: 'Subject must be at least 3 characters.' };
+    }
+    if (message.length < 5) {
+      return { ok: false, error: 'Message must be at least 5 characters.' };
+    }
+    const allowedCategories: SupportTicketCategory[] = [
+      'wallet',
+      'gameplay',
+      'apk_install',
+      'tournament',
+      'account',
+      'bug_report',
+    ];
+    const allowedPriorities: SupportTicketPriority[] = ['low', 'medium', 'high'];
+    const category = allowedCategories.includes(params.category) ? params.category : 'gameplay';
+    const priority = allowedPriorities.includes(params.priority) ? params.priority : 'medium';
+
+    const cleanId =
+      params.id && /^[a-zA-Z0-9_-]{4,128}$/.test(params.id)
+        ? params.id
+        : `tkt_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const existing = this.supportTickets.find((t) => t.id === cleanId);
+    if (existing) {
+      return { ok: true, ticket: existing };
+    }
+
+    const nowIso = new Date().toISOString();
+    const ticket: SupportTicket = {
+      id: cleanId,
+      userId: params.userId,
+      displayName: (params.displayName || 'Player').trim().slice(0, 64) || 'Player',
+      userEmail: (params.userEmail || `${params.userId}@malamal365.app`).trim().slice(0, 254),
+      category,
+      priority,
+      subject,
+      message,
+      status: 'open',
+      adminReply: '',
+      repliedBy: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.supportTickets.unshift(ticket);
+    if (this.supportTickets.length > 200) {
+      this.supportTickets.pop();
+    }
+    this.logSecurity(params.userId, 'SUPPORT_TICKET_OPENED', 'info', `[${category}] ${subject}`);
+    return { ok: true, ticket };
+  }
+
+  replySupportTicket(params: {
+    ticketId: string;
+    status: SupportTicketStatus;
+    adminReply: string;
+    repliedBy: string;
+  }): { ok: boolean; ticket?: SupportTicket; error?: string } {
+    const ticket = this.supportTickets.find((t) => t.id === params.ticketId);
+    if (!ticket) {
+      return { ok: false, error: 'Support ticket not found on server.' };
+    }
+    const allowedStatuses: SupportTicketStatus[] = ['open', 'in_progress', 'resolved'];
+    const nextStatus = allowedStatuses.includes(params.status) ? params.status : ticket.status;
+    ticket.status = nextStatus;
+    ticket.adminReply = params.adminReply.trim().slice(0, 1000);
+    ticket.repliedBy = params.repliedBy.trim().slice(0, 128);
+    ticket.updatedAt = new Date().toISOString();
+
+    this.logSecurity(
+      params.repliedBy,
+      'ADMIN_SUPPORT_REPLIED',
+      'info',
+      `Ticket ${ticket.id} -> ${ticket.status}`
+    );
+    this.emit({ type: 'support:update', payload: ticket });
+    return { ok: true, ticket };
+  }
+
+  // --------------------------------------------------------------------------
+  // PREDICTION ROUNDS (40s lowest-liability / highest-bet-loses pool settlement)
+  // --------------------------------------------------------------------------
+  private createNewRound(
+    gameId: 'colour_game' | 'number_game',
+    history: PredictionRoundState['history'],
+    lastSettled?: PredictionRoundState['lastSettled']
+  ): PredictionRoundState {
+    const num = crypto.randomInt(0, 10);
+    const seed = `${gameId}:${Date.now()}:${num}:${crypto.randomBytes(12).toString('hex')}`;
+    const seedHash = crypto.createHash('sha256').update(seed).digest('hex');
+    if (gameId === 'colour_game') {
+      this.colourSeed = seed;
+    } else {
+      this.numberSeed = seed;
+    }
+    return {
+      roundId: `rnd_${crypto.randomBytes(4).toString('hex')}`,
+      gameId,
+      phase: 'open',
+      secondsLeft: 40,
+      roundDurationSec: 40,
+      seedHash,
+      poolTotals: {},
+      lastSettled,
+      history,
+    };
+  }
+
+  private computeCandidateOutcome(
+    gameId: 'colour_game' | 'number_game',
+    bets: Array<{ uid: string; gameId: 'colour_game' | 'number_game'; pick: string; stake: number }>
+  ): { winningNumber: number; winningColour: 'crimson' | 'emerald' | 'violet' } {
+    const getColour = (n: number): 'crimson' | 'emerald' | 'violet' =>
+      n === 0 || n === 5 ? 'violet' : n % 2 === 0 ? 'emerald' : 'crimson';
+
+    if (bets.length === 0) {
+      const fallbackSeed = gameId === 'colour_game' ? this.colourSeed : this.numberSeed;
+      const parts = fallbackSeed.split(':');
+      const n = Number(parts[2] ?? crypto.randomInt(0, 10));
+      const safeNum = Number.isInteger(n) && n >= 0 && n <= 9 ? n : crypto.randomInt(0, 10);
+      return { winningNumber: safeNum, winningColour: getColour(safeNum) };
+    }
+
+    const candidates: Array<{ num: number; col: 'crimson' | 'emerald' | 'violet'; liability: number; stakeExposure: number }> = [];
+
+    for (let num = 0; num <= 9; num++) {
+      const col = getColour(num);
+      let liability = 0;
+      let stakeExposure = 0;
+
+      for (const bet of bets) {
+        let won = false;
+        let multiplier = 0;
+        if (bet.pick === 'crimson' || bet.pick === 'emerald' || bet.pick === 'violet') {
+          if (bet.pick === col) {
+            won = true;
+            multiplier = col === 'violet' ? 4.5 : 2.0;
+          }
+        } else if (bet.pick === 'big') {
+          if (num >= 5) {
+            won = true;
+            multiplier = 1.9;
+          }
+        } else if (bet.pick === 'small') {
+          if (num < 5) {
+            won = true;
+            multiplier = 1.9;
+          }
+        } else if (/^[0-9]$/.test(bet.pick) && bet.pick === String(num)) {
+          won = true;
+          multiplier = 8.0;
+        }
+
+        if (won) {
+          liability += Math.round(bet.stake * multiplier);
+          stakeExposure += bet.stake;
+        }
+      }
+
+      candidates.push({ num, col, liability, stakeExposure });
+    }
+
+    // Highest-bet-loses rule: choose outcome with lowest total payout liability (tie-break by lowest staked exposure)
+    const minLiability = Math.min(...candidates.map((c) => c.liability));
+    const minLiabilityPool = candidates.filter((c) => c.liability === minLiability);
+    const minExposure = Math.min(...minLiabilityPool.map((c) => c.stakeExposure));
+    const lowestPool = minLiabilityPool.filter((c) => c.stakeExposure === minExposure);
+    const chosen = lowestPool[crypto.randomInt(0, lowestPool.length)];
+    return { winningNumber: chosen.num, winningColour: chosen.col };
+  }
+
+  settleRound(gameId: 'colour_game' | 'number_game') {
+    const round = gameId === 'colour_game' ? this.colourRound : this.numberRound;
+    const bets = this.activeBets.get(round.roundId) || [];
+    const { winningNumber, winningColour } = this.computeCandidateOutcome(gameId, bets);
+
+    // Compute verifiable SHA-256 settlement audit hash matching the final settled outcome
+    const seed = `${gameId}:${Date.now()}:${winningNumber}:${crypto.randomBytes(12).toString('hex')}`;
+    const seedHash = crypto.createHash('sha256').update(seed).digest('hex');
+
+    round.phase = 'settled';
+    round.seedHash = seedHash;
+    round.seedReveal = seed;
+    round.winningNumber = winningNumber;
+    round.winningColour = winningColour;
+
+    const settlements: Array<{ uid: string; receipt: SignedReceipt }> = [];
+
+    for (const bet of bets) {
+      let won = false;
+      let multiplier = 0;
+      if (bet.pick === 'crimson' || bet.pick === 'emerald' || bet.pick === 'violet') {
+        if (bet.pick === winningColour) {
+          won = true;
+          multiplier = winningColour === 'violet' ? 4.5 : 2.0;
+        }
+      } else if (bet.pick === 'big') {
+        if (winningNumber >= 5) {
+          won = true;
+          multiplier = 1.9;
+        }
+      } else if (bet.pick === 'small') {
+        if (winningNumber < 5) {
+          won = true;
+          multiplier = 1.9;
+        }
+      } else if (/^[0-9]$/.test(bet.pick) && bet.pick === String(winningNumber)) {
+        won = true;
+        multiplier = 8.0;
+      }
+
+      const payout = won ? Math.round(bet.stake * multiplier) : 0;
+      const receipt = signReceipt({
+        uid: bet.uid,
+        action: `${gameId}_settle`,
+        gameId,
+        netCoins: payout,
+        rankPointsDelta: won ? 15 : 2,
+        won,
+        summary: won
+          ? `Won ${payout} coins on ${bet.pick.toUpperCase()} (Result: ${winningColour} #${winningNumber})`
+          : `Round ${round.roundId} settled on ${winningColour} #${winningNumber}`,
+      });
+      settlements.push({ uid: bet.uid, receipt });
+    }
+
+    this.activeBets.delete(round.roundId);
+    this.emit({
+      type: 'round:settled',
+      payload: { gameId, round, settlements },
+    });
+
+    const settledSnapshot: NonNullable<PredictionRoundState['lastSettled']> = {
+      roundId: round.roundId,
+      colour: winningColour,
+      number: winningNumber,
+      seedHash,
+      seedReveal: seed,
+      settledAt: Date.now(),
+    };
+
+    const nextHistory = [
+      {
+        roundId: round.roundId,
+        colour: winningColour,
+        number: winningNumber,
+        seedHash,
+        seedReveal: seed,
+      },
+      ...round.history,
+    ].slice(0, 14);
+
+    if (gameId === 'colour_game') {
+      this.colourRound = this.createNewRound('colour_game', nextHistory, settledSnapshot);
+    } else {
+      this.numberRound = this.createNewRound('number_game', nextHistory, settledSnapshot);
+    }
+  }
+
+  placePredictionBet(uid: string, gameId: 'colour_game' | 'number_game', pick: string, stake: number) {
+    const round = gameId === 'colour_game' ? this.colourRound : this.numberRound;
+    if (round.phase !== 'open' || round.secondsLeft <= 3) {
+      return { ok: false, error: 'Predictions are locked for the current round.' };
+    }
+    const normalizedPick = pick.trim().toLowerCase();
+    const validPicks = new Set([
+      'crimson',
+      'emerald',
+      'violet',
+      'big',
+      'small',
+      '0',
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+    ]);
+    if (!validPicks.has(normalizedPick)) {
+      return { ok: false, error: 'Invalid prediction pick selected.' };
+    }
+    if (!Number.isInteger(stake) || stake < 10 || stake > 5000) {
+      return { ok: false, error: 'Stake must be between 10 and 5,000 virtual coins.' };
+    }
+    const list = this.activeBets.get(round.roundId) || [];
+    const userBetCount = list.filter((b) => b.uid === uid).length;
+    if (userBetCount >= 6) {
+      return { ok: false, error: 'Maximum 6 picks per round reached.' };
+    }
+    list.push({ uid, gameId, pick: normalizedPick, stake });
+    this.activeBets.set(round.roundId, list);
+    round.poolTotals = {
+      ...(round.poolTotals ?? {}),
+      [normalizedPick]: ((round.poolTotals?.[normalizedPick]) ?? 0) + stake,
+    };
+    this.emit({
+      type: 'rounds:tick',
+      payload: {
+        colourRound: this.colourRound,
+        numberRound: this.numberRound,
+        andarBaharRound: this.andarBaharRound,
+      },
+    });
+    return { ok: true, roundId: round.roundId, seedHash: round.seedHash, pick: normalizedPick };
+  }
+
+  // --------------------------------------------------------------------------
+  // CRICKET LIVE SCORE ENGINE
+  // --------------------------------------------------------------------------
+  private createInitialCricketMatch(): CricketLiveMatchState {
+    return {
+      matchId: 'ind_vs_aus_t20',
+      series: 'MALAMAL T20 Champions Series',
+      teamA: 'IND-XI',
+      teamB: 'AUS-XI',
+      battingTeam: 'IND-XI',
+      runs: 142,
+      wickets: 3,
+      overs: '15.2',
+      target: 189,
+      runRate: '9.26',
+      reqRate: '10.07',
+      recentBalls: ['1', '4', '0', '6', '1', '2'],
+      batsmen: [
+        { name: 'V. Kohli', runs: 64, balls: 39, fours: 6, sixes: 2, onStrike: true },
+        { name: 'H. Pandya', runs: 28, balls: 15, fours: 2, sixes: 2, onStrike: false },
+      ],
+      bowler: { name: 'P. Cummins', overs: '3.2', runs: 31, wickets: 1 },
+      commentary: [
+        { id: 'c1', over: '15.2', text: 'Cummins bowls back of a length, Kohli pulls firmly for two runs.', outcome: '2' },
+        { id: 'c2', over: '15.1', text: 'Crisp single guided down to third man.', outcome: '1' },
+        { id: 'c3', over: '14.6', text: 'SIX! High over deep mid-wicket into the upper tier!', outcome: '6' },
+      ],
+      pollId: `poll_${crypto.randomBytes(4).toString('hex')}`,
+      pollPrompt: 'Next Ball Outcome Challenge (+40 Free Coins)',
+      pollSecondsLeft: 5,
+    };
+  }
+
+  private tickCricketLive() {
+    const m = this.cricketLive;
+    m.pollSecondsLeft -= 1;
+    if (m.pollSecondsLeft > 0) return;
+
+    const outcomes = ['0', '1', '1', '2', '4', '6', 'W'] as const;
+    const outcome = outcomes[crypto.randomInt(0, outcomes.length)];
+    const [wholeStr, ballStr] = m.overs.split('.');
+    let whole = Number(wholeStr);
+    let ball = Number(ballStr) + 1;
+    if (ball >= 6) {
+      whole += 1;
+      ball = 0;
+    }
+    if (whole >= 20 || m.wickets >= 10 || m.runs >= m.target) {
+      this.cricketLive = this.createInitialCricketMatch();
+      this.emit({ type: 'cricket:update', payload: { match: this.cricketLive, pollWinners: [] } });
+      return;
+    }
+
+    m.overs = `${whole}.${ball}`;
+    const runsScored = outcome === 'W' ? 0 : Number(outcome);
+    m.runs += runsScored;
+    if (outcome === 'W') m.wickets += 1;
+    m.recentBalls = [...m.recentBalls.slice(-7), outcome];
+
+    const striker = m.batsmen.find((b) => b.onStrike) || m.batsmen[0];
+    striker.balls += 1;
+    striker.runs += runsScored;
+    if (outcome === '4') striker.fours += 1;
+    if (outcome === '6') striker.sixes += 1;
+    if (runsScored % 2 === 1) {
+      m.batsmen.forEach((b) => {
+        b.onStrike = !b.onStrike;
+      });
+    }
+
+    const totalBalls = whole * 6 + ball;
+    m.runRate = totalBalls > 0 ? ((m.runs * 6) / totalBalls).toFixed(2) : '0.00';
+    const remBalls = Math.max(1, 120 - totalBalls);
+    m.reqRate = (((m.target - m.runs) * 6) / remBalls).toFixed(2);
+
+    const textMap: Record<string, string> = {
+      '0': `Dot ball! Tight seam delivery outside off stump.`,
+      '1': `Quick single worked into the leg side.`,
+      '2': `Driven into the gap at cover for a brisk couple.`,
+      '4': `FOUR! Pierces the infield with surgical timing!`,
+      '6': `MAXIMUM! Clean strike launched straight down the ground!`,
+      W: `WICKET! Big edge carried cleanly through to the keeper!`,
+    };
+    m.commentary = [
+      { id: `c_${Date.now()}`, over: m.overs, text: textMap[outcome], outcome },
+      ...m.commentary,
+    ].slice(0, 10);
+
+    // Resolve live poll predictions
+    const picks = this.cricketPollPicks.get(m.pollId) || [];
+    const normalizedOutcome = outcome === '4' || outcome === '6' ? 'boundary' : outcome === 'W' ? 'wicket' : 'run_or_dot';
+    const pollWinners: Array<{ uid: string; receipt: SignedReceipt }> = [];
+    for (const p of picks) {
+      if (p.pick === normalizedOutcome) {
+        pollWinners.push({
+          uid: p.uid,
+          receipt: signReceipt({
+            uid: p.uid,
+            action: 'cricket_poll_win',
+            gameId: 'cricket_live',
+            netCoins: 40,
+            rankPointsDelta: 10,
+            won: true,
+            summary: `Correct Cricket Live call (${normalizedOutcome.replace('_', ' ')})`,
+          }),
+        });
+      }
+    }
+    this.cricketPollPicks.delete(m.pollId);
+    m.pollId = `poll_${crypto.randomBytes(4).toString('hex')}`;
+    m.pollSecondsLeft = 5;
+
+    this.emit({ type: 'cricket:update', payload: { match: m, pollWinners, lastOutcome: outcome } });
+  }
+
+  submitCricketPollPick(uid: string, pollId: string, pick: string) {
+    if (pollId !== this.cricketLive.pollId) {
+      return { ok: false, error: 'Poll already closed for this delivery.' };
+    }
+    const existing = this.cricketPollPicks.get(pollId) || [];
+    if (existing.some((e) => e.uid === uid)) {
+      return { ok: false, error: 'Already locked your call for this ball.' };
+    }
+    existing.push({ uid, pick });
+    this.cricketPollPicks.set(pollId, existing);
+    return { ok: true };
+  }
+
+  private startSchedulers() {
+    setInterval(() => {
+      // Colour round
+      if (this.colourRound.secondsLeft > 1) {
+        this.colourRound.secondsLeft -= 1;
+        if (this.colourRound.secondsLeft <= 3) {
+          this.colourRound.phase = 'locked';
+        }
+      } else {
+        this.settleRound('colour_game');
+      }
+
+      // Number round
+      if (this.numberRound.secondsLeft > 1) {
+        this.numberRound.secondsLeft -= 1;
+        if (this.numberRound.secondsLeft <= 3) {
+          this.numberRound.phase = 'locked';
+        }
+      } else {
+        this.settleRound('number_game');
+      }
+
+      // Andar Bahar live pool round
+      if (this.andarBaharRound.secondsLeft > 1) {
+        this.andarBaharRound.secondsLeft -= 1;
+        if (this.andarBaharRound.secondsLeft <= 3) {
+          this.andarBaharRound.phase = 'locked';
+        }
+      } else {
+        this.settleAndarBaharRound();
+      }
+
+      this.emit({
+        type: 'rounds:tick',
+        payload: {
+          colourRound: this.colourRound,
+          numberRound: this.numberRound,
+          andarBaharRound: this.andarBaharRound,
+        },
+      });
+
+      this.tickCricketLive();
+    }, 1000);
+  }
+
+  // --------------------------------------------------------------------------
+  // MULTIPLAYER ROOMS, MATCHMAKING & RECONNECTION
+  // --------------------------------------------------------------------------
+  createRoom(
+    gameId: GameId,
+    hostUid: string,
+    hostName: string,
+    mode: 'multiplayer' | 'practice',
+    isPrivate: boolean,
+    maxPlayersOverride?: number
+  ): MultiplayerRoomState {
+    const config = this.gameConfigs.find((g) => g.id === gameId);
+    const configMax = config?.maxPlayers ?? 2;
+    const targetPlayers =
+      mode === 'practice'
+        ? 2
+        : Math.max(2, Math.min(configMax, Number.isFinite(maxPlayersOverride) ? Math.round(maxPlayersOverride!) : 2));
+    const entryFee = mode === 'practice' ? 0 : config?.entryFee ?? 50;
+    const roomCode = crypto.randomBytes(3).toString('hex').toUpperCase();
+
+    const players: RoomPlayer[] = [
+      { uid: hostUid, displayName: hostName, seat: 0, connected: true, ready: true, score: 0 },
+    ];
+    if (mode === 'practice') {
+      players.push({
+        uid: 'server_ai_bot',
+        displayName: 'Arena Bot (Server AI)',
+        seat: 1,
+        connected: true,
+        ready: true,
+        score: 0,
+      });
+    }
+
+    const initialGameState =
+      gameId === 'ludo'
+        ? (createInitialLudoState() as unknown as Record<string, unknown>)
+        : gameId === 'candy_crush'
+          ? (createInitialCandyDuelState((min, max) => crypto.randomInt(min, max)) as unknown as Record<string, unknown>)
+          : { moves: [], turnCount: 0 };
+
+    const room: MultiplayerRoomState = {
+      roomCode,
+      gameId,
+      mode,
+      isPrivate,
+      hostUid,
+      entryFee,
+      potCoins: entryFee * targetPlayers,
+      maxPlayers: targetPlayers,
+      status: mode === 'practice' ? 'active' : 'waiting',
+      players,
+      turnSeat: 0,
+      winnerUid: null,
+      gameState: initialGameState,
+      updatedAt: Date.now(),
+    };
+
+    this.rooms.set(roomCode, room);
+    if (mode === 'multiplayer' && !isPrivate) {
+      this.matchmakingQueues.set(`${gameId}:${targetPlayers}`, roomCode);
+    }
+    return room;
+  }
+
+  joinRoom(roomCode: string, uid: string, displayName: string): { room?: MultiplayerRoomState; error?: string } {
+    const code = roomCode.trim().toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room) return { error: 'Room code not found.' };
+
+    // Reconnection handling
+    const existingPlayer = room.players.find((p) => p.uid === uid);
+    if (existingPlayer) {
+      existingPlayer.connected = true;
+      room.updatedAt = Date.now();
+      return { room };
+    }
+
+    const config = this.gameConfigs.find((g) => g.id === room.gameId);
+    const maxPlayers = room.maxPlayers ?? config?.maxPlayers ?? 2;
+    if (room.players.length >= maxPlayers) {
+      return { error: 'Room is already full.' };
+    }
+    if (room.status === 'completed') {
+      return { error: 'Match already completed.' };
+    }
+
+    room.players.push({
+      uid,
+      displayName,
+      seat: room.players.length,
+      connected: true,
+      ready: true,
+      score: 0,
+    });
+    if (room.players.length >= maxPlayers) {
+      room.status = 'active';
+      room.potCoins = room.entryFee * room.players.length;
+      const queueKey = `${room.gameId}:${maxPlayers}`;
+      if (this.matchmakingQueues.get(queueKey) === code) {
+        this.matchmakingQueues.delete(queueKey);
+      }
+    }
+    room.updatedAt = Date.now();
+    return { room };
+  }
+
+  findOrCreateMatchmaking(
+    gameId: GameId,
+    uid: string,
+    displayName: string,
+    maxPlayersOverride?: number
+  ): MultiplayerRoomState {
+    const config = this.gameConfigs.find((g) => g.id === gameId);
+    const configMax = config?.maxPlayers ?? 2;
+    const targetPlayers = Math.max(
+      2,
+      Math.min(configMax, Number.isFinite(maxPlayersOverride) ? Math.round(maxPlayersOverride!) : 2)
+    );
+    const queueKey = `${gameId}:${targetPlayers}`;
+    const waitingCode = this.matchmakingQueues.get(queueKey);
+    if (waitingCode) {
+      const existing = this.rooms.get(waitingCode);
+      if (existing && existing.status === 'waiting' && !existing.players.some((p) => p.uid === uid)) {
+        const joined = this.joinRoom(waitingCode, uid, displayName);
+        if (joined.room) return joined.room;
+      }
+    }
+    return this.createRoom(gameId, uid, displayName, 'multiplayer', false, targetPlayers);
+  }
+
+  markDisconnected(uid: string) {
+    for (const room of this.rooms.values()) {
+      const player = room.players.find((p) => p.uid === uid);
+      if (player) {
+        player.connected = false;
+        room.updatedAt = Date.now();
+        this.emit({ type: 'room:state', payload: room, roomCode: room.roomCode });
+      }
+    }
+  }
+
+  // --------------------------------------------------------------------------
+  // LUDO ROOM ACTION HANDLER
+  // --------------------------------------------------------------------------
+  handleLudoAction(
+    roomCode: string,
+    uid: string,
+    action: 'roll' | 'move',
+    tokenIndex?: number
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; error?: string } {
+    const room = this.rooms.get(roomCode);
+    if (!room || room.gameId !== 'ludo') return { error: 'Ludo room not found.' };
+    if (room.status !== 'active') return { error: 'Match is not active yet.' };
+
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this room.' };
+    if (player.seat !== room.turnSeat) {
+      this.logSecurity(uid, 'OUT_OF_TURN_LUDO', 'warning', `Attempted ${action} during seat ${room.turnSeat} turn.`);
+      return { error: 'Not your turn.' };
+    }
+
+    const ludo = room.gameState as unknown as LudoState;
+    if (action === 'roll') {
+      if (!ludo.mustRoll) return { error: 'Select a token to move first.' };
+      const dice = crypto.randomInt(1, 7);
+      const consecutiveSixes = dice === 6 ? ludo.consecutiveSixes + 1 : 0;
+      if (consecutiveSixes >= 3) {
+        ludo.lastDice = null;
+        ludo.mustRoll = true;
+        ludo.consecutiveSixes = 0;
+        ludo.lastEvent = `${player.displayName} rolled three 6s in a row — turn skipped!`;
+        room.turnSeat = (room.turnSeat + 1) % room.players.length;
+        room.updatedAt = Date.now();
+        return { room };
+      }
+
+      ludo.lastDice = dice;
+      ludo.consecutiveSixes = consecutiveSixes;
+      const legal = getLegalLudoTokens(ludo, player.seat, dice);
+      if (legal.length === 0) {
+        ludo.lastEvent = `${player.displayName} rolled ${dice} with no legal moves.`;
+        ludo.mustRoll = true;
+        room.turnSeat = (room.turnSeat + 1) % room.players.length;
+      } else {
+        ludo.mustRoll = false;
+        ludo.lastEvent = `${player.displayName} rolled ${dice}. Choose a highlighted token.`;
+      }
+      room.updatedAt = Date.now();
+      return { room };
+    }
+
+    if (typeof tokenIndex !== 'number') return { error: 'Missing tokenIndex.' };
+    const result = applyLudoMove(ludo, player.seat, tokenIndex, room.players.length);
+    if (result.error) return { error: result.error };
+
+    room.gameState = result.nextState as unknown as Record<string, unknown>;
+    room.turnSeat = result.nextTurnSeat;
+    room.updatedAt = Date.now();
+
+    let receipt: SignedReceipt | undefined;
+    if (result.winnerSeat !== null) {
+      room.status = 'completed';
+      room.winnerUid = room.players[result.winnerSeat].uid;
+      const winCoins = room.mode === 'practice' ? 80 : Math.round(room.potCoins * 0.9);
+      receipt = signReceipt({
+        uid: room.winnerUid,
+        action: 'ludo_win',
+        gameId: 'ludo',
+        netCoins: winCoins,
+        rankPointsDelta: 30,
+        won: true,
+        summary: `Won Royal Ludo room ${room.roomCode}`,
+      });
+    }
+    return { room, receipt };
+  }
+
+  // --------------------------------------------------------------------------
+  // 2-PLAYER CANDY CRUSH DUEL HANDLER
+  // --------------------------------------------------------------------------
+  handleCandyAction(
+    roomCode: string,
+    uid: string,
+    r1: number,
+    c1: number,
+    r2: number,
+    c2: number
+  ): { room?: MultiplayerRoomState; steps?: CandyCascadeStep[]; receipt?: SignedReceipt; error?: string } {
+    const room = this.rooms.get(roomCode);
+    if (!room || room.gameId !== 'candy_crush') return { error: 'Candy Duel room not found.' };
+    if (room.status !== 'active') return { error: 'Match is not active yet.' };
+
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this room.' };
+    if (player.seat !== room.turnSeat) {
+      this.logSecurity(uid, 'OUT_OF_TURN_CANDY', 'warning', `Attempted swap during seat ${room.turnSeat} turn.`);
+      return { error: 'Not your turn.' };
+    }
+
+    const candy = room.gameState as unknown as CandyDuelState;
+    if ((candy.turnsLeft[player.seat] ?? 0) <= 0) {
+      return { error: 'No turns remaining for your seat.' };
+    }
+
+    const result = resolveCandySwap(candy.board, r1, c1, r2, c2, (min, max) => crypto.randomInt(min, max));
+    if (!result.valid) {
+      return { error: result.error || 'Invalid candy swap.' };
+    }
+
+    const nextScores: [number, number] = [candy.scores[0], candy.scores[1]];
+    nextScores[player.seat] += result.totalPoints;
+    room.players[player.seat].score = nextScores[player.seat];
+
+    const nextTurns: [number, number] = [candy.turnsLeft[0], candy.turnsLeft[1]];
+    const grantExtraTurn = result.extraTurn && !candy.bonusUsedThisTurn;
+    if (!grantExtraTurn) {
+      nextTurns[player.seat] = Math.max(0, nextTurns[player.seat] - 1);
+    }
+
+    const allDone = nextTurns[0] === 0 && nextTurns[1] === 0;
+    let nextTurnSeat = player.seat;
+    let nextBonusUsed = candy.bonusUsedThisTurn;
+    if (!allDone) {
+      if (grantExtraTurn) {
+        nextTurnSeat = player.seat;
+        nextBonusUsed = true;
+      } else {
+        const otherSeat = player.seat === 0 ? 1 : 0;
+        nextTurnSeat = nextTurns[otherSeat] > 0 ? otherSeat : player.seat;
+        nextBonusUsed = false;
+      }
+    }
+
+    const nextState: CandyDuelState = {
+      board: result.board,
+      scores: nextScores,
+      turnsLeft: nextTurns,
+      bonusUsedThisTurn: nextBonusUsed,
+      lastMove: {
+        seat: player.seat,
+        from: [r1, c1],
+        to: [r2, c2],
+        points: result.totalPoints,
+        comboCount: result.steps.length,
+        extraTurn: grantExtraTurn,
+      },
+      lastEvent: grantExtraTurn
+        ? `${player.displayName} crushed +${result.totalPoints} pts (${result.maxRun}-match!) — Bonus Turn!`
+        : `${player.displayName} scored +${result.totalPoints} pts (${result.steps.length}x cascade).`,
+    };
+
+    room.gameState = nextState as unknown as Record<string, unknown>;
+    room.turnSeat = nextTurnSeat;
+    room.updatedAt = Date.now();
+
+    let receipt: SignedReceipt | undefined;
+    if (allDone) {
+      room.status = 'completed';
+      const winnerSeat = nextScores[0] >= nextScores[1] ? 0 : 1;
+      room.winnerUid = room.players[winnerSeat].uid;
+      nextState.lastEvent = `${room.players[winnerSeat].displayName} won Candy Duel (${nextScores[0]} - ${nextScores[1]})!`;
+      const winCoins = room.mode === 'practice' ? 80 : Math.round(room.potCoins * 0.9);
+      receipt = signReceipt({
+        uid: room.winnerUid,
+        action: 'candy_crush_win',
+        gameId: 'candy_crush',
+        netCoins: winCoins,
+        rankPointsDelta: 30,
+        won: true,
+        summary: `Won Candy Crush 2P Duel (${nextScores[winnerSeat]} pts) in room ${room.roomCode}`,
+      });
+    }
+
+    return { room, steps: result.steps, receipt };
+  }
+
+  // --------------------------------------------------------------------------
+  // ANDAR BAHAR CSPRNG CARD DEAL ENGINE
+  // --------------------------------------------------------------------------
+  private buildAndarBaharDealForSide(
+    targetWinningSide?: 'andar' | 'bahar',
+    fixedJoker?: AndarBaharCard
+  ): {
+    joker: { rank: string; suit: string };
+    firstSide: 'andar' | 'bahar';
+    dealtCards: Array<{ rank: string; suit: string; side: 'andar' | 'bahar' }>;
+    winningSide: 'andar' | 'bahar';
+  } {
+    const ranks = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+    const suits = ['♠', '♥', '♦', '♣'];
+
+    const createShuffledDeck = (exclude?: AndarBaharCard) => {
+      const deck: Array<{ rank: string; suit: string }> = [];
+      for (const suit of suits) {
+        for (const rank of ranks) {
+          if (exclude && exclude.rank === rank && exclude.suit === suit) continue;
+          deck.push({ rank, suit });
+        }
+      }
+      for (let i = deck.length - 1; i > 0; i--) {
+        const j = crypto.randomInt(0, i + 1);
+        const tmp = deck[i];
+        deck[i] = deck[j];
+        deck[j] = tmp;
+      }
+      return deck;
+    };
+
+    for (let attempt = 0; attempt < 64; attempt++) {
+      const rest = createShuffledDeck(fixedJoker);
+      const joker = fixedJoker ? { rank: fixedJoker.rank, suit: fixedJoker.suit } : rest.shift()!;
+      const firstSide: 'andar' | 'bahar' = joker.suit === '♠' || joker.suit === '♣' ? 'andar' : 'bahar';
+      const dealtCards: Array<{ rank: string; suit: string; side: 'andar' | 'bahar' }> = [];
+      let winningSide: 'andar' | 'bahar' = firstSide;
+
+      for (let i = 0; i < rest.length; i++) {
+        const side: 'andar' | 'bahar' =
+          i % 2 === 0 ? firstSide : firstSide === 'andar' ? 'bahar' : 'andar';
+        const card = { ...rest[i], side };
+        dealtCards.push(card);
+        if (card.rank === joker.rank) {
+          winningSide = side;
+          break;
+        }
+      }
+
+      if (!targetWinningSide || winningSide === targetWinningSide) {
+        return { joker, firstSide, dealtCards, winningSide };
+      }
+    }
+
+    // Deterministic fallback if 64 random shuffles somehow missed (practically impossible: 2^-64)
+    const fallback = createShuffledDeck(fixedJoker);
+    const joker = fixedJoker ? { rank: fixedJoker.rank, suit: fixedJoker.suit } : fallback.shift()!;
+    const firstSide: 'andar' | 'bahar' = joker.suit === '♠' || joker.suit === '♣' ? 'andar' : 'bahar';
+    const matchIndex = fallback.findIndex((c) => c.rank === joker.rank);
+    const nonMatch = fallback.filter((_, idx) => idx !== matchIndex);
+    const matchCard = fallback[matchIndex];
+    const desiredParity = targetWinningSide === firstSide ? 0 : 1;
+    const dealtCards: Array<{ rank: string; suit: string; side: 'andar' | 'bahar' }> = [];
+    for (let i = 0; i <= desiredParity; i++) {
+      const side: 'andar' | 'bahar' =
+        i % 2 === 0 ? firstSide : firstSide === 'andar' ? 'bahar' : 'andar';
+      if (i === desiredParity) {
+        dealtCards.push({ ...matchCard, side });
+      } else {
+        dealtCards.push({ ...nonMatch[i], side });
+      }
+    }
+    return {
+      joker,
+      firstSide,
+      dealtCards,
+      winningSide: targetWinningSide ?? firstSide,
+    };
+  }
+
+  private createNewAndarBaharRound(
+    history: AndarBaharRoundState['history'],
+    lastSettled?: AndarBaharRoundState['lastSettled']
+  ): AndarBaharRoundState {
+    const ranks = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+    const suits = ['♠', '♥', '♦', '♣'];
+    const joker: AndarBaharCard = {
+      rank: ranks[crypto.randomInt(0, ranks.length)],
+      suit: suits[crypto.randomInt(0, suits.length)],
+    };
+    return {
+      roundId: `ab_${crypto.randomBytes(4).toString('hex')}`,
+      phase: 'open',
+      secondsLeft: 40,
+      roundDurationSec: 40,
+      andarPoolCoins: 0,
+      baharPoolCoins: 0,
+      joker,
+      lastSettled,
+      history,
+    };
+  }
+
+  placeAndarBaharBet(uid: string, pick: 'andar' | 'bahar', stake: number) {
+    const round = this.andarBaharRound;
+    if (round.phase !== 'open' || round.secondsLeft <= 3) {
+      return { ok: false, error: 'Table bets are locked for the current deal.' };
+    }
+    if (pick !== 'andar' && pick !== 'bahar') {
+      return { ok: false, error: 'Pick either Andar or Bahar.' };
+    }
+    if (!Number.isInteger(stake) || stake < 10 || stake > 5000) {
+      return { ok: false, error: 'Stake must be between 10 and 5,000 virtual coins.' };
+    }
+    const list = this.andarBaharBets.get(round.roundId) || [];
+    const userCount = list.filter((b) => b.uid === uid).length;
+    if (userCount >= 6) {
+      return { ok: false, error: 'Maximum 6 bets per Andar Bahar deal reached.' };
+    }
+    list.push({ uid, pick, stake });
+    this.andarBaharBets.set(round.roundId, list);
+    if (pick === 'andar') round.andarPoolCoins += stake;
+    else round.baharPoolCoins += stake;
+
+    this.emit({
+      type: 'rounds:tick',
+      payload: {
+        colourRound: this.colourRound,
+        numberRound: this.numberRound,
+        andarBaharRound: this.andarBaharRound,
+      },
+    });
+    return {
+      ok: true,
+      roundId: round.roundId,
+      andarPoolCoins: round.andarPoolCoins,
+      baharPoolCoins: round.baharPoolCoins,
+    };
+  }
+
+  settleAndarBaharRound() {
+    const round = this.andarBaharRound;
+    const bets = this.andarBaharBets.get(round.roundId) || [];
+    let andarTotal = 0;
+    let baharTotal = 0;
+    for (const b of bets) {
+      if (b.pick === 'andar') andarTotal += b.stake;
+      else baharTotal += b.stake;
+    }
+
+    // Highest-bet-loses rule: side with higher staked pool loses; equal or empty pool settles randomly
+    const targetWinningSide: 'andar' | 'bahar' | undefined =
+      andarTotal > baharTotal ? 'bahar' : baharTotal > andarTotal ? 'andar' : undefined;
+
+    const deal = this.buildAndarBaharDealForSide(targetWinningSide, round.joker);
+    round.phase = 'settled';
+
+    const settlements: Array<{ uid: string; receipt: SignedReceipt }> = [];
+    for (const bet of bets) {
+      const won = bet.pick === deal.winningSide;
+      const payout = won ? Math.round(bet.stake * 1.95) : 0;
+      const receipt = signReceipt({
+        uid: bet.uid,
+        action: 'andar_bahar_pool_settle',
+        gameId: 'andar_bahar',
+        netCoins: payout,
+        rankPointsDelta: won ? 18 : 3,
+        won,
+        summary: won
+          ? `Andar Bahar (${deal.joker.rank}${deal.joker.suit}): won +${payout} on ${deal.winningSide.toUpperCase()}`
+          : `Andar Bahar (${deal.joker.rank}${deal.joker.suit}): matched on ${deal.winningSide.toUpperCase()}`,
+      });
+      settlements.push({ uid: bet.uid, receipt });
+    }
+
+    this.andarBaharBets.delete(round.roundId);
+    const settledInfo: NonNullable<AndarBaharRoundState['lastSettled']> = {
+      roundId: round.roundId,
+      joker: deal.joker,
+      firstSide: deal.firstSide,
+      dealtCards: deal.dealtCards,
+      winningSide: deal.winningSide,
+      andarPoolCoins: andarTotal,
+      baharPoolCoins: baharTotal,
+      settledAt: Date.now(),
+    };
+    round.lastSettled = settledInfo;
+
+    this.emit({
+      type: 'round:settled',
+      payload: { gameId: 'andar_bahar', round, settlements },
+    });
+
+    const nextHistory = [
+      {
+        roundId: round.roundId,
+        joker: deal.joker,
+        winningSide: deal.winningSide,
+        andarPoolCoins: andarTotal,
+        baharPoolCoins: baharTotal,
+      },
+      ...round.history,
+    ].slice(0, 14);
+
+    this.andarBaharRound = this.createNewAndarBaharRound(nextHistory, settledInfo);
+  }
+
+  playAndarBaharRound(
+    uid: string,
+    pick: 'andar' | 'bahar',
+    stake: number
+  ): {
+    ok: boolean;
+    error?: string;
+    joker?: { rank: string; suit: string };
+    firstSide?: 'andar' | 'bahar';
+    dealtCards?: Array<{ rank: string; suit: string; side: 'andar' | 'bahar' }>;
+    winningSide?: 'andar' | 'bahar';
+    won?: boolean;
+    payout?: number;
+    receipt?: SignedReceipt;
+  } {
+    if (pick !== 'andar' && pick !== 'bahar') {
+      return { ok: false, error: 'Pick either Andar or Bahar.' };
+    }
+    if (!Number.isInteger(stake) || stake < 0 || stake > 5000) {
+      return { ok: false, error: 'Virtual stake must be between 0 and 5,000 coins.' };
+    }
+
+    // Paid solo deal has 100% of stake on `pick`, so highest-bet-loses settles to the opposite side.
+    // Free practice (stake === 0) deals purely at random.
+    const targetSide: 'andar' | 'bahar' | undefined =
+      stake > 0 ? (pick === 'andar' ? 'bahar' : 'andar') : undefined;
+
+    const { joker, firstSide, dealtCards, winningSide } = this.buildAndarBaharDealForSide(targetSide);
+
+    const won = winningSide === pick;
+    const payout = stake === 0 ? (won ? 25 : 0) : won ? Math.round(stake * 1.95) : 0;
+    const receipt = signReceipt({
+      uid,
+      action: 'andar_bahar_round',
+      gameId: 'andar_bahar',
+      netCoins: payout,
+      rankPointsDelta: won ? 18 : 3,
+      won,
+      summary: `Andar Bahar (${joker.rank}${joker.suit}): picked ${pick.toUpperCase()}, matched on ${winningSide.toUpperCase()} (${dealtCards.length} cards)`,
+    });
+
+    return {
+      ok: true,
+      joker,
+      firstSide,
+      dealtCards,
+      winningSide,
+      won,
+      payout,
+      receipt,
+    };
+  }
+
+  // --------------------------------------------------------------------------
+  // QUIZ, FANTASY & ARCADE VALIDATORS
+  // --------------------------------------------------------------------------
+  startQuizSession(uid: string, entryFee: number): { sessionId: string; questions: QuizQuestionPublic[] } {
+    const shuffled = [...QUIZ_BANK].sort(() => crypto.randomInt(-1, 2)).slice(0, 5);
+    const sessionId = `quiz_${crypto.randomBytes(6).toString('hex')}`;
+    this.quizSessions.set(sessionId, {
+      uid,
+      questionIds: shuffled.map((q) => q.id),
+      currentIndex: 0,
+      score: 0,
+      streak: 0,
+      correctCount: 0,
+      answered: new Set(),
+      entryFee,
+    });
+    return {
+      sessionId,
+      questions: shuffled.map(({ id, category, prompt, options }) => ({ id, category, prompt, options })),
+    };
+  }
+
+  answerQuizQuestion(uid: string, sessionId: string, questionId: string, choiceIndex: number) {
+    const session = this.quizSessions.get(sessionId);
+    if (!session || session.uid !== uid) {
+      return { ok: false, error: 'Quiz session not found.' };
+    }
+    if (session.answered.has(questionId)) {
+      this.logSecurity(uid, 'QUIZ_DUPLICATE_SUBMISSION', 'warning', `Duplicate submission for ${questionId}`);
+      return { ok: false, error: 'Question already answered.' };
+    }
+    const question = QUIZ_BANK.find((q) => q.id === questionId);
+    if (!question) return { ok: false, error: 'Invalid question ID.' };
+
+    session.answered.add(questionId);
+    const correct = question.correctIndex === choiceIndex;
+    if (correct) {
+      session.streak += 1;
+      session.correctCount += 1;
+      session.score += 100 + (session.streak - 1) * 25;
+    } else {
+      session.streak = 0;
+    }
+
+    const finished = session.answered.size >= session.questionIds.length;
+    let receipt: SignedReceipt | undefined;
+    if (finished) {
+      const won = session.correctCount >= 3;
+      const payout = won ? Math.round(session.entryFee * (session.correctCount === 5 ? 2.4 : 1.8)) : 0;
+      receipt = signReceipt({
+        uid,
+        action: 'quiz_complete',
+        gameId: 'quiz',
+        netCoins: payout,
+        rankPointsDelta: won ? 25 : 5,
+        won,
+        summary: `Quiz Blitz: ${session.correctCount}/5 correct · ${session.score} pts`,
+      });
+    }
+
+    return {
+      ok: true,
+      correct,
+      correctIndex: question.correctIndex,
+      score: session.score,
+      streak: session.streak,
+      finished,
+      receipt,
+    };
+  }
+
+  evaluateFantasySquad(
+    uid: string,
+    playerIds: string[],
+    captainId: string,
+    viceCaptainId: string,
+    entryFee: number
+  ): { ok: boolean; error?: string; totalPoints?: number; opponentPoints?: number; breakdown?: Array<{ name: string; points: number }>; receipt?: SignedReceipt } {
+    const unique = Array.from(new Set(playerIds));
+    if (unique.length !== 11) {
+      return { ok: false, error: 'Select exactly 11 unique players.' };
+    }
+    const picked = unique.map((id) => FANTASY_PLAYER_POOL.find((p) => p.id === id)).filter((p): p is NonNullable<typeof p> => Boolean(p));
+    if (picked.length !== 11) {
+      return { ok: false, error: 'Invalid player selection.' };
+    }
+    const credits = picked.reduce((acc, p) => acc + p.credits, 0);
+    if (credits > 100) {
+      return { ok: false, error: `Squad exceeds 100 credit cap (${credits.toFixed(1)}).` };
+    }
+    const counts = { WK: 0, BAT: 0, AR: 0, BOWL: 0 };
+    for (const p of picked) counts[p.role] += 1;
+    if (counts.WK < 1 || counts.BAT < 3 || counts.AR < 1 || counts.BOWL < 2) {
+      return { ok: false, error: 'Minimum role requirements: 1 WK, 3 BAT, 1 AR, 2 BOWL.' };
+    }
+    if (!unique.includes(captainId) || !unique.includes(viceCaptainId) || captainId === viceCaptainId) {
+      return { ok: false, error: 'Choose two distinct players from your XI for Captain and Vice-Captain.' };
+    }
+
+    const breakdown = picked.map((p) => {
+      const base = Math.max(8, p.avgPoints + crypto.randomInt(-25, 36));
+      const mult = p.id === captainId ? 2 : p.id === viceCaptainId ? 1.5 : 1;
+      return { name: p.name, points: Math.round(base * mult) };
+    });
+    const totalPoints = breakdown.reduce((sum, item) => sum + item.points, 0);
+    const opponentPoints = 680 + crypto.randomInt(-60, 95);
+    const won = totalPoints >= opponentPoints;
+    const payout = won ? Math.round(entryFee * 2.5) : 0;
+
+    const receipt = signReceipt({
+      uid,
+      action: 'fantasy_cricket_settle',
+      gameId: 'fantasy_cricket',
+      netCoins: payout,
+      rankPointsDelta: won ? 40 : 8,
+      won,
+      summary: `Fantasy XI scored ${totalPoints} pts vs ${opponentPoints} pts`,
+    });
+
+    return { ok: true, totalPoints, opponentPoints, breakdown, receipt };
+  }
+
+  startArcadeSession(uid: string, entryFee: number): string {
+    const sessionId = `arc_${crypto.randomBytes(6).toString('hex')}`;
+    this.arcadeSessions.set(sessionId, { uid, startedAt: Date.now(), entryFee });
+    return sessionId;
+  }
+
+  submitArcadeScore(uid: string, sessionId: string, score: number, bricksCleared: number) {
+    const session = this.arcadeSessions.get(sessionId);
+    if (!session || session.uid !== uid) {
+      return { ok: false, error: 'Invalid arcade session.' };
+    }
+    this.arcadeSessions.delete(sessionId);
+    const elapsedSec = Math.max(1, (Date.now() - session.startedAt) / 1000);
+    const maxPlausible = elapsedSec * 220 + 300;
+    if (score < 0 || score > maxPlausible || bricksCleared > 400) {
+      this.logSecurity(
+        uid,
+        'ARCADE_SCORE_ANOMALY',
+        'critical',
+        `Rejected anomalous score ${score} in ${elapsedSec.toFixed(1)}s`
+      );
+      return { ok: false, error: 'Score failed server anti-cheat verification.' };
+    }
+
+    const won = score >= 450;
+    const payout = won ? Math.round(session.entryFee * 2.2) : 0;
+    const receipt = signReceipt({
+      uid,
+      action: 'arcade_complete',
+      gameId: 'arcade',
+      netCoins: payout,
+      rankPointsDelta: won ? 20 : 4,
+      won,
+      summary: `Neon Breaker: ${score} pts (${bricksCleared} bricks cleared)`,
+    });
+    return { ok: true, receipt };
+  }
+}
+
+export const gameEngine = new MalamalServerEngine();

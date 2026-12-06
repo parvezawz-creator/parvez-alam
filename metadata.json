@@ -1,0 +1,6 @@
+{
+  "name": "MALAMAL 365",
+  "description": "Multi-platform virtual-coin online gaming ecosystem featuring 12 server-authoritative games, virtual wallet, tournaments, and multi-role admin dashboard.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

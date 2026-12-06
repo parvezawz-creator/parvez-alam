@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_midnight">#060918</color>
+    <color name="bg_card">#0D142F</color>
+    <color name="bg_card_inner">#080D22</color>
+    <color name="border_slate">#1E293B</color>
+    <color name="text_primary">#F8FAFC</color>
+    <color name="text_muted">#94A3B8</color>
+    <color name="accent_gold">#FBBF24</color>
+    <color name="accent_sky">#38BDF8</color>
+    <color name="accent_emerald">#10B981</color>
+    <color name="accent_crimson">#F43F5E</color>
+    <color name="accent_violet">#8B5CF6</color>
+    <color name="felt_dark">#07261D</color>
+</resources>
