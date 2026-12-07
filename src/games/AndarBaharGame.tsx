@@ -112,6 +112,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
     user,
     andarBaharRound,
     apiFetch,
+    placeAndarBaharPoolBet,
     deductEntryCoins,
     applyServerReceipt,
     openAuthModal,
@@ -265,10 +266,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
       );
       if (!deducted) return;
 
-      await apiFetch('/api/andar-bahar/bet', {
-        method: 'POST',
-        body: JSON.stringify({ pick, stake: safeStake }),
-      });
+      await placeAndarBaharPoolBet(pick, safeStake);
       soundFx.playCoin();
       setPoolSlip((prev) => [...prev, { roundId: andarBaharRound.roundId, pick, stake: safeStake }]);
       showToast(`Locked ${safeStake} Coins on ${pick.toUpperCase()}`, 'success');

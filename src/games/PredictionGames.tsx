@@ -106,7 +106,7 @@ async function computeSha256Hex(input: string): Promise<string> {
 }
 
 export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' }) {
-  const { user, wallet, colourRound, numberRound, deductEntryCoins, apiFetch, openAuthModal, showToast } =
+  const { user, wallet, colourRound, numberRound, deductEntryCoins, placePredictionBet, openAuthModal, showToast } =
     usePlatform();
   const round = mode === 'colour_game' ? colourRound : numberRound;
   const durationSec = round?.roundDurationSec ?? 40;
@@ -172,7 +172,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
   }, [round]);
 
   useEffect(() => {
-    if (!round) return;
+    if (!round?.roundId) return;
     let raf = 0;
     const updateTimer = (now: number) => {
       const el = timerReadoutRef.current;
@@ -185,7 +185,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
     };
     raf = requestAnimationFrame(updateTimer);
     return () => cancelAnimationFrame(raf);
-  }, [round?.roundId, round?.secondsLeft]);
+  }, [round?.roundId]);
 
   // Wheel animation state driven at native display FPS (120Hz+)
   const wheelStateRef = useRef<{
@@ -552,10 +552,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
             setSubmitting(false);
             return;
           }
-          await apiFetch('/api/rounds/bet', {
-            method: 'POST',
-            body: JSON.stringify({ gameId: mode, pick, stake: betStake }),
-          });
+          await placePredictionBet(mode, pick, betStake);
           soundFx.playCoin();
           setActivePicks((prev) => [
             ...prev,
@@ -604,7 +601,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
       openAuthModal,
       deductEntryCoins,
       mode,
-      apiFetch,
+      placePredictionBet,
       showToast,
       practiceCoins,
     ]

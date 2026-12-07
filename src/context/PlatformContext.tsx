@@ -31,6 +31,7 @@ import {
 } from '../lib/firebase.ts';
 import { soundFx } from '../lib/sound.ts';
 import { DEFAULT_GAME_CONFIGS, DEFAULT_TOURNAMENTS } from '../shared/catalog.ts';
+import { StandaloneRoundManager } from '../shared/standaloneRoundEngine.ts';
 import type {
   AdminRole,
   AndarBaharRoundState,
@@ -95,6 +96,7 @@ interface PlatformContextValue {
   adminAuthStatus: AdminAuthStatus | null;
   apkStatus: ApkReleaseMeta | null;
   hasFirebaseAdmin: boolean;
+  backendAvailable: boolean | null;
   wsConnected: boolean;
   activeRoom: MultiplayerRoomState | null;
   colourRound: PredictionRoundState | null;
@@ -131,6 +133,15 @@ interface PlatformContextValue {
   changeAdminPassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logoutAdmin: () => void;
   apiFetch: <T>(url: string, options?: RequestInit) => Promise<T>;
+  placePredictionBet: (
+    gameId: 'colour_game' | 'number_game',
+    pick: string,
+    stake: number
+  ) => Promise<{ ok: boolean; roundId?: string; seedHash?: string; pick?: string }>;
+  placeAndarBaharPoolBet: (
+    pick: 'andar' | 'bahar',
+    stake: number
+  ) => Promise<{ ok: boolean; roundId?: string }>;
   sendWs: (type: string, payload?: Record<string, unknown>) => void;
   setActiveRoom: React.Dispatch<React.SetStateAction<MultiplayerRoomState | null>>;
   deductEntryCoins: (amount: number, gameId: GameId, type: CoinTransactionType, note: string) => Promise<boolean>;
@@ -139,6 +150,11 @@ interface PlatformContextValue {
   clearLastReceipt: () => void;
   muted: boolean;
   toggleMute: () => void;
+}
+
+function isJsonResponse(resp: Response): boolean {
+  const ct = resp.headers.get('content-type') || '';
+  return ct.toLowerCase().includes('application/json');
 }
 
 const PlatformContext = createContext<PlatformContextValue | null>(null);
@@ -215,6 +231,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [adminAuthStatus, setAdminAuthStatus] = useState<AdminAuthStatus | null>(null);
   const [apkStatus, setApkStatus] = useState<ApkReleaseMeta | null>(null);
 
+  const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeRoom, setActiveRoom] = useState<MultiplayerRoomState | null>(null);
   const [colourRound, setColourRound] = useState<PredictionRoundState | null>(null);
@@ -230,6 +247,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const wsRef = useRef<WebSocket | null>(null);
   const walletRef = useRef<VirtualWallet | null>(null);
   walletRef.current = wallet;
+  const backendAvailableRef = useRef<boolean | null>(null);
+  backendAvailableRef.current = backendAvailable;
+  const standaloneManagerRef = useRef<StandaloneRoundManager | null>(null);
   const recaptchaVerifierRef = useRef<RecaptchaVerifier | null>(null);
   const phoneConfirmationRef = useRef<ConfirmationResult | null>(null);
   const pendingDisplayNameRef = useRef<string>('');
@@ -267,7 +287,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const refreshAdminAuthStatus = useCallback(async () => {
     try {
       const resp = await fetch('/api/admin/auth/status');
-      if (resp.ok) {
+      if (resp.ok && isJsonResponse(resp)) {
         const data = (await resp.json()) as AdminAuthStatus;
         setAdminAuthStatus(data);
       }
@@ -279,7 +299,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const refreshApkStatus = useCallback(async () => {
     try {
       const resp = await fetch('/api/apk/status');
-      if (resp.ok) {
+      if (resp.ok && isJsonResponse(resp)) {
         const data = (await resp.json()) as ApkReleaseMeta;
         setApkStatus(data);
       }
@@ -292,7 +312,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     void refreshAdminAuthStatus();
     void refreshApkStatus();
     void fetch('/api/games')
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => (r.ok && isJsonResponse(r) ? r.json() : null))
       .then((data: { games?: GameConfig[]; announcements?: NotificationItem[] } | null) => {
         if (data?.games?.length) setGameConfigs(data.games);
         if (data?.announcements?.length) {
@@ -438,6 +458,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         headers.set('Authorization', `Bearer ${token}`);
       }
       const resp = await fetch(url, { ...options, headers });
+      if (!isJsonResponse(resp)) {
+        throw new Error('Server API is unavailable on this static host.');
+      }
       const data = await resp.json();
       if (!resp.ok) {
         throw new Error(data.error || 'Request failed');
@@ -907,12 +930,14 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
 
     const connect = () => {
+      if (backendAvailableRef.current === false) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
 
       ws.onopen = async () => {
         setWsConnected(true);
+        setBackendAvailable(true);
         if (auth.currentUser) {
           const token = await auth.currentUser.getIdToken();
           ws.send(
@@ -939,6 +964,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             receipt?: SignedReceipt;
           };
           if (msg.type === 'rounds:tick') {
+            setBackendAvailable(true);
             setColourRound(msg.payload.colourRound as PredictionRoundState);
             setNumberRound(msg.payload.numberRound as PredictionRoundState);
             if (msg.payload.andarBaharRound) {
@@ -997,7 +1023,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
       ws.onclose = () => {
         setWsConnected(false);
-        if (!closedByUnmount) {
+        if (!closedByUnmount && backendAvailableRef.current !== false) {
           reconnectTimer = setTimeout(connect, 2500);
         }
       };
@@ -1010,6 +1036,164 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       wsRef.current?.close();
     };
   }, [applyServerReceipt, showToast]);
+
+  // HTTP /api/rounds/current Polling + Vercel/Netlify Standalone 40s Engine Fallback
+  useEffect(() => {
+    if (wsConnected) return;
+
+    let cancelled = false;
+    let pollTimer: ReturnType<typeof setInterval> | null = null;
+    let standaloneTimer: ReturnType<typeof setInterval> | null = null;
+
+    const runStandaloneTick = () => {
+      if (cancelled) return;
+      if (!standaloneManagerRef.current) {
+        standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
+      }
+      const snap = standaloneManagerRef.current.tick(Date.now());
+      setColourRound(snap.colourRound);
+      setNumberRound(snap.numberRound);
+      setAndarBaharRound(snap.andarBaharRound);
+      setCricketLive(snap.cricketLive);
+
+      const myUid = auth.currentUser?.uid;
+      if (myUid && snap.settlements.length > 0) {
+        for (const receipt of snap.settlements) {
+          if (receipt.uid === myUid) {
+            const tag = receipt.gameId === 'andar_bahar' ? 'ANDAR_BAHAR' : 'ROUND';
+            void applyServerReceipt(receipt, 'practice', tag);
+          }
+        }
+      }
+    };
+
+    const startStandaloneLoop = () => {
+      if (standaloneTimer || cancelled) return;
+      setBackendAvailable(false);
+      runStandaloneTick();
+      standaloneTimer = setInterval(runStandaloneTick, 1000);
+    };
+
+    const fetchRoundsOnce = async (): Promise<boolean> => {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 1800);
+      try {
+        const resp = await fetch('/api/rounds/current', {
+          cache: 'no-store',
+          signal: controller.signal,
+        });
+        clearTimeout(timeoutId);
+        if (!resp.ok || !isJsonResponse(resp)) return false;
+        const data = (await resp.json()) as {
+          colourRound?: PredictionRoundState;
+          numberRound?: PredictionRoundState;
+          andarBaharRound?: AndarBaharRoundState;
+        };
+        if (!data.colourRound || !data.numberRound || cancelled) return false;
+        setBackendAvailable(true);
+        setColourRound(data.colourRound);
+        setNumberRound(data.numberRound);
+        if (data.andarBaharRound) setAndarBaharRound(data.andarBaharRound);
+        return true;
+      } catch {
+        clearTimeout(timeoutId);
+        return false;
+      }
+    };
+
+    const initFallback = async () => {
+      if (backendAvailableRef.current === false) {
+        startStandaloneLoop();
+        return;
+      }
+
+      const ok = await fetchRoundsOnce();
+      if (cancelled) return;
+
+      if (ok) {
+        void fetch('/api/cricket/live', { cache: 'no-store' })
+          .then((r) => (r.ok && isJsonResponse(r) ? r.json() : null))
+          .then((d: { match?: CricketLiveMatchState } | null) => {
+            if (d?.match && !cancelled) setCricketLive(d.match);
+          })
+          .catch(() => {});
+
+        pollTimer = setInterval(() => {
+          void fetchRoundsOnce().then((stillOk) => {
+            if (!stillOk && !cancelled) {
+              if (pollTimer) {
+                clearInterval(pollTimer);
+                pollTimer = null;
+              }
+              startStandaloneLoop();
+            }
+          });
+        }, 1000);
+      } else {
+        startStandaloneLoop();
+      }
+    };
+
+    void initFallback();
+
+    return () => {
+      cancelled = true;
+      if (pollTimer) clearInterval(pollTimer);
+      if (standaloneTimer) clearInterval(standaloneTimer);
+    };
+  }, [wsConnected, applyServerReceipt]);
+
+  const placePredictionBet = useCallback(
+    async (
+      gameId: 'colour_game' | 'number_game',
+      pick: string,
+      stake: number
+    ): Promise<{ ok: boolean; roundId?: string; seedHash?: string; pick?: string }> => {
+      if (backendAvailableRef.current === true) {
+        return apiFetch<{ ok: boolean; roundId?: string; seedHash?: string; pick?: string }>('/api/rounds/bet', {
+          method: 'POST',
+          body: JSON.stringify({ gameId, pick, stake }),
+        });
+      }
+      if (!standaloneManagerRef.current) {
+        standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
+      }
+      const uid = auth.currentUser?.uid || 'guest';
+      const res = standaloneManagerRef.current.placePredictionBet(uid, gameId, pick, stake);
+      if (!res.ok) {
+        throw new Error(res.error || 'Unable to lock prediction.');
+      }
+      if (gameId === 'colour_game') {
+        setColourRound({ ...standaloneManagerRef.current.colourRound });
+      } else {
+        setNumberRound({ ...standaloneManagerRef.current.numberRound });
+      }
+      return res;
+    },
+    [apiFetch]
+  );
+
+  const placeAndarBaharPoolBet = useCallback(
+    async (pick: 'andar' | 'bahar', stake: number): Promise<{ ok: boolean; roundId?: string }> => {
+      if (backendAvailableRef.current === true) {
+        return apiFetch<{ ok: boolean; roundId?: string }>('/api/andar-bahar/bet', {
+          method: 'POST',
+          body: JSON.stringify({ pick, stake }),
+        });
+      }
+      if (!standaloneManagerRef.current) {
+        standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
+      }
+      const uid = auth.currentUser?.uid || 'guest';
+      const res = standaloneManagerRef.current.placeAndarBaharBet(uid, pick, stake);
+      if (!res.ok) {
+        throw new Error(res.error || 'Unable to lock Andar Bahar bet.');
+      }
+      setAndarBaharRound({ ...standaloneManagerRef.current.andarBaharRound });
+      return res;
+    },
+    [apiFetch]
+  );
 
   // Re-authenticate active WebSocket when user logs in
   useEffect(() => {
@@ -1239,6 +1423,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       adminAuthStatus,
       apkStatus,
       hasFirebaseAdmin,
+      backendAvailable,
       wsConnected,
       activeRoom,
       colourRound,
@@ -1270,6 +1455,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       changeAdminPassword,
       logoutAdmin,
       apiFetch,
+      placePredictionBet,
+      placeAndarBaharPoolBet,
       sendWs,
       setActiveRoom,
       deductEntryCoins,
@@ -1297,6 +1484,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       adminAuthStatus,
       apkStatus,
       hasFirebaseAdmin,
+      backendAvailable,
       wsConnected,
       activeRoom,
       colourRound,
@@ -1328,6 +1516,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       changeAdminPassword,
       logoutAdmin,
       apiFetch,
+      placePredictionBet,
+      placeAndarBaharPoolBet,
       sendWs,
       deductEntryCoins,
       applyServerReceipt,

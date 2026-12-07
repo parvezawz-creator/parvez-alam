@@ -14,6 +14,7 @@ import {
   saveUploadedApk,
 } from '../src/server/apkStorage.ts';
 import { findBestCandyMove } from '../src/shared/candyEngine.ts';
+import { PREDICTION_ROUND_DURATION_MS, sha256Hex, StandaloneRoundManager } from '../src/shared/standaloneRoundEngine.ts';
 import {
   applyLudoMove,
   createInitialLudoState,
@@ -334,4 +335,51 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     gameEngine.settleRound('number_game');
     expect(gameEngine.numberRound.lastSettled!.number).toBeLessThan(5);
   });
+
+  it('StandaloneRoundManager runs Colour & Number Prediction cleanly without Node WebSocket server (Vercel/Netlify)', async () => {
+    const cryptoNode = await import('node:crypto');
+    const sample = 'colour_game:1700000000000:4:abcd1234';
+    expect(sha256Hex(sample)).toBe(cryptoNode.createHash('sha256').update(sample).digest('hex'));
+
+    const baseSlot = 45000000;
+    const tStart = baseSlot * PREDICTION_ROUND_DURATION_MS + 2000; // 38s left
+    const manager = new StandaloneRoundManager(tStart);
+
+    expect(manager.colourRound.secondsLeft).toBe(38);
+    expect(manager.colourRound.phase).toBe('open');
+    expect(manager.numberRound.secondsLeft).toBe(38);
+    expect(manager.numberRound.phase).toBe('open');
+    expect(manager.colourRound.history.length).toBe(8);
+    expect(manager.numberRound.history.length).toBe(8);
+
+    // Place standalone Colour & Number bets
+    const cBet1 = manager.placePredictionBet('u_static_1', 'colour_game', 'emerald', 500);
+    const cBet2 = manager.placePredictionBet('u_static_2', 'colour_game', 'crimson', 100);
+    const cBet3 = manager.placePredictionBet('u_static_3', 'colour_game', 'violet', 100);
+    const nBet1 = manager.placePredictionBet('u_static_1', 'number_game', 'big', 500);
+    const nBet2 = manager.placePredictionBet('u_static_2', 'number_game', 'small', 100);
+    expect(cBet1.ok && cBet2.ok && cBet3.ok && nBet1.ok && nBet2.ok).toBe(true);
+
+    // Lock phase at <= 3s
+    const tLocked = baseSlot * PREDICTION_ROUND_DURATION_MS + 38000; // 2s left
+    const lockedTick = manager.tick(tLocked);
+    expect(lockedTick.colourRound.secondsLeft).toBe(2);
+    expect(lockedTick.colourRound.phase).toBe('locked');
+    expect(manager.placePredictionBet('u_static_3', 'colour_game', 'violet', 50).ok).toBe(false);
+
+    // Advance into next 40s slot -> settles round and issues verifiable SHA-256 + receipts
+    const tNext = (baseSlot + 1) * PREDICTION_ROUND_DURATION_MS + 500;
+    const settledTick = manager.tick(tNext);
+    expect(settledTick.colourRound.secondsLeft).toBe(40);
+    expect(settledTick.colourRound.phase).toBe('open');
+    expect(settledTick.colourRound.lastSettled?.colour).toBe('crimson');
+    expect(settledTick.numberRound.lastSettled?.number).toBeLessThan(5);
+    expect(settledTick.settlements.length).toBeGreaterThanOrEqual(4);
+
+    const colReveal = settledTick.colourRound.lastSettled!.seedReveal;
+    expect(cryptoNode.createHash('sha256').update(colReveal).digest('hex')).toBe(
+      settledTick.colourRound.lastSettled!.seedHash
+    );
+  });
 });
+
