@@ -247,7 +247,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
   const handleLockLivePoolBet = async () => {
     if (!andarBaharRound || placingBet || dealing) return;
     if (!user) {
-      openAuthModal('phone');
+      openAuthModal('google');
       return;
     }
     if (andarBaharRound.phase !== 'open' || andarBaharRound.secondsLeft <= 3) {
@@ -284,7 +284,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
 
     if (stake > 0) {
       if (!user) {
-        openAuthModal('phone');
+        openAuthModal('google');
         return;
       }
       const deducted = await deductEntryCoins(stake, 'andar_bahar', 'game_entry', `Andar Bahar (${pick.toUpperCase()})`);

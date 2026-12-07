@@ -151,7 +151,11 @@ function formatFirebaseAuthError(err: unknown): string {
   const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: unknown }).code) : '';
   switch (code) {
     case 'auth/operation-not-allowed':
-      return 'This sign-in provider is not enabled yet in Firebase Console → Authentication → Sign-in method.';
+      return 'Phone/Email login is not enabled yet in Firebase Console → Authentication → Sign-in method.';
+    case 'auth/billing-not-enabled':
+      return 'Live SMS OTP requires Firebase Blaze billing in Firebase Console (or add a Test Phone Number under Authentication → Sign-in method → Phone). Use Google Log In for instant access.';
+    case 'auth/quota-exceeded':
+      return 'Firebase SMS OTP quota exceeded for today. Please try again later or use Google Log In.';
     case 'auth/invalid-phone-number':
       return 'Please enter a valid mobile number with country code (e.g., +91 9876543210).';
     case 'auth/missing-phone-number':
@@ -161,9 +165,11 @@ function formatFirebaseAuthError(err: unknown): string {
     case 'auth/code-expired':
       return 'OTP has expired. Please tap Resend OTP for a fresh code.';
     case 'auth/too-many-requests':
-      return 'Too many attempts. Please wait a few minutes before trying again.';
+      return 'Too many OTP attempts from this number/device. Wait a few minutes or use Google Log In.';
     case 'auth/captcha-check-failed':
-      return 'reCAPTCHA check failed. Ensure this domain is in Firebase Authorized Domains and retry.';
+    case 'auth/invalid-app-credential':
+    case 'auth/missing-client-identifier':
+      return 'reCAPTCHA verification failed. Ensure this domain is added in Firebase Console → Authentication → Settings → Authorized domains, or use Google Log In.';
     case 'auth/unauthorized-domain':
       return 'This domain is not authorized in Firebase Auth → Settings → Authorized domains.';
     case 'auth/email-already-in-use':
@@ -182,6 +188,8 @@ function formatFirebaseAuthError(err: unknown): string {
       return 'Sign-in popup was blocked by your browser. Please allow popups or open this link in Chrome/Safari.';
     case 'auth/cancelled-popup-request':
       return 'Another sign-in window is already open. Please complete or close it and try again.';
+    case 'auth/network-request-failed':
+      return 'Network error while contacting Firebase Auth. Check your internet connection and retry.';
     default:
       return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
   }
@@ -217,7 +225,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [toast, setToast] = useState<{ message: string; tone: 'info' | 'success' | 'error' } | null>(null);
   const [muted, setMuted] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
-  const [authModalDefaultTab, setAuthModalDefaultTab] = useState<AuthModalTab>('phone');
+  const [authModalDefaultTab, setAuthModalDefaultTab] = useState<AuthModalTab>('google');
 
   const wsRef = useRef<WebSocket | null>(null);
   const walletRef = useRef<VirtualWallet | null>(null);
@@ -446,7 +454,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     const walletDocRef = doc(db, 'wallets', u.uid);
     const pendingName = pendingDisplayNameRef.current.trim();
     if (pendingName) pendingDisplayNameRef.current = '';
-    const safeName = (pendingName || u.displayName || u.phoneNumber || u.email?.split('@')[0] || 'Player').slice(0, 48);
+    const safeName = (pendingName || u.displayName || u.phoneNumber || u.email?.split('@')[0] || 'Player').trim().slice(0, 48) || 'Player';
 
     try {
       const existingUser = await getDoc(userDocRef);
@@ -1039,7 +1047,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const openAuthModal = useCallback((tab: AuthModalTab = 'phone') => {
+  const openAuthModal = useCallback((tab: AuthModalTab = 'google') => {
     setAuthModalDefaultTab(tab);
     setAuthModalOpen(true);
   }, []);
@@ -1074,21 +1082,24 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       if (!containerEl) {
         throw new Error('Verification widget is not ready. Please reopen the sign-in dialog.');
       }
-      containerEl.innerHTML = '';
+      const mountNode = document.createElement('div');
+      containerEl.replaceChildren(mountNode);
 
       try {
-        const verifier = new RecaptchaVerifier(auth, containerEl, {
+        const verifier = new RecaptchaVerifier(auth, mountNode, {
           size: 'invisible',
           'expired-callback': () => {
             resetPhoneOtpSession();
           },
         });
         recaptchaVerifierRef.current = verifier;
+        await verifier.render();
         const confirmation = await signInWithPhoneNumber(auth, normalized, verifier);
         phoneConfirmationRef.current = confirmation;
         showToast(`OTP sent via SMS to ${normalized}`, 'success');
       } catch (err) {
         resetPhoneOtpSession();
+        containerEl.replaceChildren();
         const message = formatFirebaseAuthError(err);
         throw new Error(message);
       }

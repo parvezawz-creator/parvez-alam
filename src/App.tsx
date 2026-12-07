@@ -190,7 +190,7 @@ function PlatformShell() {
             ) : (
               <button
                 type="button"
-                onClick={() => openAuthModal('phone')}
+                onClick={() => openAuthModal('google')}
                 className="whitespace-nowrap shrink-0 rounded-lg bg-sky-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-sky-400 sm:px-4 sm:py-2 sm:text-xs"
               >
                 Log In

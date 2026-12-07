@@ -273,6 +273,18 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
         <div className="grid grid-cols-4 gap-1 border-b border-slate-800 bg-[#080d22] p-2">
           <button
             type="button"
+            onClick={() => switchTab('google')}
+            className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+              activeTab === 'google'
+                ? 'bg-sky-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+            }`}
+          >
+            <UserCheck className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">Google</span>
+          </button>
+          <button
+            type="button"
             onClick={() => switchTab('phone')}
             className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
               activeTab === 'phone'
@@ -297,18 +309,6 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
           </button>
           <button
             type="button"
-            onClick={() => switchTab('google')}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
-              activeTab === 'google'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
-            }`}
-          >
-            <UserCheck className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Google</span>
-          </button>
-          <button
-            type="button"
             onClick={() => switchTab('admin')}
             className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
               activeTab === 'admin'
@@ -325,7 +325,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
           {errorMsg && (
             <div className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 py-2.5 text-xs leading-relaxed text-rose-200">
               <p>{errorMsg}</p>
-              {errorMsg.includes('Firebase Console') && activeTab !== 'google' && activeTab !== 'admin' && (
+              {activeTab !== 'google' && activeTab !== 'admin' && (
                 <div className="flex flex-wrap items-center gap-2 pt-1">
                   <button
                     type="button"
@@ -333,17 +333,28 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                     onClick={() => void handleGoogleLogin(false)}
                     className="rounded-lg bg-amber-400 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-amber-300"
                   >
-                    Continue with Google Now
+                    Log In with Google Instead
                   </button>
-                  <a
-                    href="https://console.firebase.google.com/project/gen-lang-client-0168272202/authentication/providers"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-[11px] font-semibold text-sky-300 underline hover:text-sky-200"
-                  >
-                    Enable in Firebase Console →
-                  </a>
+                  {(errorMsg.includes('Firebase Console') || errorMsg.includes('Authorized domains')) && (
+                    <a
+                      href={
+                        errorMsg.includes('Authorized domains')
+                          ? 'https://console.firebase.google.com/project/gen-lang-client-0168272202/authentication/settings'
+                          : 'https://console.firebase.google.com/project/gen-lang-client-0168272202/authentication/providers'
+                      }
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[11px] font-semibold text-sky-300 underline hover:text-sky-200"
+                    >
+                      Open Firebase Settings →
+                    </a>
+                  )}
                 </div>
+              )}
+              {errorMsg.includes('Authorized domains') && (
+                <p className="font-mono text-[10px] text-amber-200">
+                  Domain: {typeof window !== 'undefined' ? window.location.hostname : ''}
+                </p>
               )}
             </div>
           )}
@@ -469,6 +480,14 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
                     </button>
                   </div>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleGoogleLogin(false)}
+                    className="w-full rounded-lg border border-slate-700 bg-[#080d22] px-3 py-2 text-[11px] font-semibold text-amber-300 hover:border-amber-400"
+                  >
+                    SMS not arriving? Log In with Google instead
+                  </button>
                 </form>
               )}
               <div id={RECAPTCHA_CONTAINER_ID} />

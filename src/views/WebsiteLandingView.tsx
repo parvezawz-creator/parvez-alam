@@ -128,7 +128,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
               ) : (
                 <button
                   type="button"
-                  onClick={() => openAuthModal('phone')}
+                  onClick={() => openAuthModal('google')}
                   className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:text-white"
                 >
                   Log In / Sign Up

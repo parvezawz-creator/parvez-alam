@@ -221,10 +221,10 @@ export function SupportView() {
               </p>
               <button
                 type="button"
-                onClick={() => openAuthModal('phone')}
+                onClick={() => openAuthModal('google')}
                 className="mt-4 rounded-lg bg-sky-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
               >
-                Sign In (Mobile OTP / Email / Google)
+                Log In (Google / Mobile OTP / Email)
               </button>
             </div>
           ) : (

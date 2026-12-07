@@ -537,7 +537,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
 
       if (playMode === 'live') {
         if (!user) {
-          openAuthModal('phone');
+          openAuthModal('google');
           return;
         }
         setSubmitting(true);
@@ -736,7 +736,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           {playMode === 'live' && !user ? (
             <button
               type="button"
-              onClick={() => openAuthModal('phone')}
+              onClick={() => openAuthModal('google')}
               className="whitespace-nowrap shrink-0 rounded-lg bg-sky-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
             >
               Sign In for Live Coins
