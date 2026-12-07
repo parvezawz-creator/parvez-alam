@@ -112,6 +112,17 @@ function hashSeedUint32(seed: string): number {
   return h >>> 0;
 }
 
+/**
+ * Deterministic per-slot (~20%) check so ALL connected browsers/devices agree
+ * on whether a given UTC epoch slot allows the higher-staked option to win.
+ */
+export function isStandaloneHigherWinSlot(
+  gameId: 'colour_game' | 'number_game' | 'andar_bahar',
+  slot: number
+): boolean {
+  return hashSeedUint32(`higher_win:${gameId}:${slot}`) % 5 === 0;
+}
+
 function deterministicNumberForSlot(gameId: 'colour_game' | 'number_game', slot: number): number {
   const h = hashSeedUint32(`malamal365:${gameId}:${slot}:num`);
   return h % 10;
@@ -122,12 +133,16 @@ function getColourForNum(num: number): 'crimson' | 'emerald' | 'violet' {
   return num % 2 === 0 ? 'emerald' : 'crimson';
 }
 
-function formatSlotRoundId(gameId: 'colour_game' | 'number_game' | 'andar_bahar', slot: number): string {
+export function formatSlotRoundId(
+  gameId: 'colour_game' | 'number_game' | 'andar_bahar',
+  slot: number
+): string {
   const prefix = gameId === 'colour_game' ? 'rnd_c_' : gameId === 'number_game' ? 'rnd_n_' : 'ab_';
   return `${prefix}${slot.toString(36)}`;
 }
 
 export interface StandalonePredictionBet {
+  id?: string;
   uid: string;
   gameId: 'colour_game' | 'number_game';
   pick: string;
@@ -135,8 +150,19 @@ export interface StandalonePredictionBet {
 }
 
 export interface StandaloneAndarBaharBet {
+  id?: string;
   uid: string;
   pick: 'andar' | 'bahar';
+  stake: number;
+}
+
+export interface ExternalLivePoolBet {
+  id: string;
+  roundId: string;
+  gameId: 'colour_game' | 'number_game' | 'andar_bahar';
+  slot: number;
+  userId: string;
+  pick: string;
   stake: number;
 }
 
@@ -149,10 +175,16 @@ function buildPredictionSeedReveal(
   return `${gameId}:${slot * PREDICTION_ROUND_DURATION_MS}:${winningNumber}:${entropy}`;
 }
 
+/**
+ * Pure, order-independent pool outcome computation.
+ * Given identical pooled bets for (gameId, slot), EVERY device computes the
+ * exact same winningNumber and winningColour.
+ */
 export function computePredictionCandidateOutcome(
   gameId: 'colour_game' | 'number_game',
   slot: number,
-  bets: StandalonePredictionBet[]
+  bets: StandalonePredictionBet[],
+  allowHigherWinOverride?: boolean
 ): { winningNumber: number; winningColour: 'crimson' | 'emerald' | 'violet' } {
   if (bets.length === 0) {
     const n = deterministicNumberForSlot(gameId, slot);
@@ -201,6 +233,17 @@ export function computePredictionCandidateOutcome(
     }
 
     candidates.push({ num, col, liability, stakeExposure });
+  }
+
+  const allowHigherWin = allowHigherWinOverride ?? isStandaloneHigherWinSlot(gameId, slot);
+  if (allowHigherWin) {
+    const maxExposure = Math.max(...candidates.map((c) => c.stakeExposure));
+    const topExposurePool = candidates.filter((c) => c.stakeExposure === maxExposure);
+    const maxLiability = Math.max(...topExposurePool.map((c) => c.liability));
+    const highestPool = topExposurePool.filter((c) => c.liability === maxLiability);
+    const idx = hashSeedUint32(`pick_high:${gameId}:${slot}`) % highestPool.length;
+    const chosen = highestPool[idx];
+    return { winningNumber: chosen.num, winningColour: chosen.col };
   }
 
   const minLiability = Math.min(...candidates.map((c) => c.liability));
@@ -303,18 +346,24 @@ export class StandaloneRoundManager {
   andarBaharRound: AndarBaharRoundState;
   cricketLive: CricketLiveMatchState;
 
-  private predictionBets = new Map<string, StandalonePredictionBet[]>();
-  private andarBaharBets = new Map<string, StandaloneAndarBaharBet[]>();
+  private localPredictionBets = new Map<string, StandalonePredictionBet[]>();
+  private localAndarBaharBets = new Map<string, StandaloneAndarBaharBet[]>();
+  private externalPredictionBets = new Map<string, ExternalLivePoolBet[]>();
+  private externalAndarBaharBets = new Map<number, ExternalLivePoolBet[]>();
   private lastCricketStepSlot = -1;
 
   constructor(nowMs = Date.now()) {
     this.activeSlot = Math.floor(nowMs / PREDICTION_ROUND_DURATION_MS);
     const secondsLeft = this.computeSecondsLeft(nowMs);
-    this.colourRound = this.buildInitialPredictionRound('colour_game', this.activeSlot, secondsLeft);
-    this.numberRound = this.buildInitialPredictionRound('number_game', this.activeSlot, secondsLeft);
-    this.andarBaharRound = this.buildInitialAndarBaharRound(this.activeSlot, secondsLeft);
+    this.colourRound = this.buildPredictionRoundSnapshot('colour_game', this.activeSlot, secondsLeft);
+    this.numberRound = this.buildPredictionRoundSnapshot('number_game', this.activeSlot, secondsLeft);
+    this.andarBaharRound = this.buildAndarBaharRoundSnapshot(this.activeSlot, secondsLeft);
     this.cricketLive = this.buildInitialCricketMatch(nowMs);
     this.lastCricketStepSlot = Math.floor(nowMs / 5000);
+  }
+
+  getActiveSlot(): number {
+    return this.activeSlot;
   }
 
   private computeSecondsLeft(nowMs: number): number {
@@ -322,30 +371,132 @@ export class StandaloneRoundManager {
     return Math.max(1, PREDICTION_ROUND_DURATION_SEC - elapsedSec);
   }
 
-  private buildInitialPredictionRound(
+  private getMergedPredictionBets(
+    gameId: 'colour_game' | 'number_game',
+    slot: number
+  ): StandalonePredictionBet[] {
+    const roundId = formatSlotRoundId(gameId, slot);
+    const local = this.localPredictionBets.get(roundId) || [];
+    const external = this.externalPredictionBets.get(`${gameId}:${slot}`) || [];
+    if (external.length === 0) return local;
+    if (local.length === 0) {
+      return external.map((b) => ({
+        id: b.id,
+        uid: b.userId,
+        gameId: b.gameId as 'colour_game' | 'number_game',
+        pick: b.pick,
+        stake: b.stake,
+      }));
+    }
+
+    const seenIds = new Set<string>();
+    const merged: StandalonePredictionBet[] = [];
+    for (const b of local) {
+      if (b.id) seenIds.add(b.id);
+      merged.push(b);
+    }
+    for (const b of external) {
+      if (seenIds.has(b.id)) continue;
+      seenIds.add(b.id);
+      merged.push({
+        id: b.id,
+        uid: b.userId,
+        gameId: b.gameId as 'colour_game' | 'number_game',
+        pick: b.pick,
+        stake: b.stake,
+      });
+    }
+    return merged;
+  }
+
+  private getMergedAndarBaharBets(slot: number): StandaloneAndarBaharBet[] {
+    const roundId = formatSlotRoundId('andar_bahar', slot);
+    const local = this.localAndarBaharBets.get(roundId) || [];
+    const external = this.externalAndarBaharBets.get(slot) || [];
+    if (external.length === 0) return local;
+    if (local.length === 0) {
+      return external
+        .filter((b) => b.pick === 'andar' || b.pick === 'bahar')
+        .map((b) => ({
+          id: b.id,
+          uid: b.userId,
+          pick: b.pick as 'andar' | 'bahar',
+          stake: b.stake,
+        }));
+    }
+
+    const seenIds = new Set<string>();
+    const merged: StandaloneAndarBaharBet[] = [];
+    for (const b of local) {
+      if (b.id) seenIds.add(b.id);
+      merged.push(b);
+    }
+    for (const b of external) {
+      if (seenIds.has(b.id)) continue;
+      if (b.pick !== 'andar' && b.pick !== 'bahar') continue;
+      seenIds.add(b.id);
+      merged.push({
+        id: b.id,
+        uid: b.userId,
+        pick: b.pick,
+        stake: b.stake,
+      });
+    }
+    return merged;
+  }
+
+  private computePoolTotals(bets: StandalonePredictionBet[]): Record<string, number> {
+    const totals: Record<string, number> = {};
+    for (const b of bets) {
+      totals[b.pick] = (totals[b.pick] ?? 0) + b.stake;
+    }
+    return totals;
+  }
+
+  private computeAndarBaharPoolTotals(bets: StandaloneAndarBaharBet[]): {
+    andarPoolCoins: number;
+    baharPoolCoins: number;
+  } {
+    let andarPoolCoins = 0;
+    let baharPoolCoins = 0;
+    for (const b of bets) {
+      if (b.pick === 'andar') andarPoolCoins += b.stake;
+      else baharPoolCoins += b.stake;
+    }
+    return { andarPoolCoins, baharPoolCoins };
+  }
+
+  private settlePastPredictionSlotInfo(
+    gameId: 'colour_game' | 'number_game',
+    slot: number
+  ): PredictionRoundHistoryItem {
+    const bets = this.getMergedPredictionBets(gameId, slot);
+    const { winningNumber, winningColour } = computePredictionCandidateOutcome(gameId, slot, bets);
+    const seedReveal = buildPredictionSeedReveal(gameId, slot, winningNumber);
+    const seedHash = sha256Hex(seedReveal);
+    return {
+      roundId: formatSlotRoundId(gameId, slot),
+      colour: winningColour,
+      number: winningNumber,
+      seedHash,
+      seedReveal,
+    };
+  }
+
+  private buildPredictionRoundSnapshot(
     gameId: 'colour_game' | 'number_game',
     currentSlot: number,
     secondsLeft: number
   ): PredictionRoundState {
     const history: PredictionRoundHistoryItem[] = [];
-    for (let offset = 1; offset <= 8; offset++) {
-      const slot = currentSlot - offset;
-      const num = deterministicNumberForSlot(gameId, slot);
-      const col = getColourForNum(num);
-      const seedReveal = buildPredictionSeedReveal(gameId, slot, num);
-      const seedHash = sha256Hex(seedReveal);
-      history.push({
-        roundId: formatSlotRoundId(gameId, slot),
-        colour: col,
-        number: num,
-        seedHash,
-        seedReveal,
-      });
+    for (let offset = 1; offset <= 10; offset++) {
+      history.push(this.settlePastPredictionSlotInfo(gameId, currentSlot - offset));
     }
 
     const prev = history[0];
     const currentNum = deterministicNumberForSlot(gameId, currentSlot);
     const currentHash = sha256Hex(buildPredictionSeedReveal(gameId, currentSlot, currentNum));
+    const currentBets = this.getMergedPredictionBets(gameId, currentSlot);
 
     return {
       roundId: formatSlotRoundId(gameId, currentSlot),
@@ -354,7 +505,7 @@ export class StandaloneRoundManager {
       secondsLeft,
       roundDurationSec: PREDICTION_ROUND_DURATION_SEC,
       seedHash: currentHash,
-      poolTotals: {},
+      poolTotals: this.computePoolTotals(currentBets),
       lastSettled: prev
         ? {
             roundId: prev.roundId,
@@ -362,36 +513,73 @@ export class StandaloneRoundManager {
             number: prev.number,
             seedHash: prev.seedHash,
             seedReveal: prev.seedReveal || '',
-            settledAt: (currentSlot) * PREDICTION_ROUND_DURATION_MS,
+            settledAt: currentSlot * PREDICTION_ROUND_DURATION_MS,
           }
         : undefined,
       history,
     };
   }
 
-  private buildInitialAndarBaharRound(currentSlot: number, secondsLeft: number): AndarBaharRoundState {
+  private resolveAndarBaharTargetSide(
+    slot: number,
+    andarPoolCoins: number,
+    baharPoolCoins: number
+  ): 'andar' | 'bahar' | undefined {
+    if (andarPoolCoins === baharPoolCoins) return undefined;
+    const allowHigherWin = isStandaloneHigherWinSlot('andar_bahar', slot);
+    if (allowHigherWin) {
+      return andarPoolCoins > baharPoolCoins ? 'andar' : 'bahar';
+    }
+    return andarPoolCoins > baharPoolCoins ? 'bahar' : 'andar';
+  }
+
+  private buildAndarBaharRoundSnapshot(currentSlot: number, secondsLeft: number): AndarBaharRoundState {
     const history: AndarBaharRoundState['history'] = [];
-    for (let offset = 1; offset <= 6; offset++) {
+    let lastSettled: AndarBaharRoundState['lastSettled'] | undefined;
+
+    for (let offset = 1; offset <= 8; offset++) {
       const slot = currentSlot - offset;
       const joker = slotJoker(slot);
-      const deal = buildStandaloneAndarBaharDeal(slot, joker);
+      const bets = this.getMergedAndarBaharBets(slot);
+      const { andarPoolCoins, baharPoolCoins } = this.computeAndarBaharPoolTotals(bets);
+      const targetSide = this.resolveAndarBaharTargetSide(slot, andarPoolCoins, baharPoolCoins);
+      const deal = buildStandaloneAndarBaharDeal(slot, joker, targetSide);
+      const roundId = formatSlotRoundId('andar_bahar', slot);
+
+      if (offset === 1) {
+        lastSettled = {
+          roundId,
+          joker: deal.joker,
+          firstSide: deal.firstSide,
+          dealtCards: deal.dealtCards,
+          winningSide: deal.winningSide,
+          andarPoolCoins,
+          baharPoolCoins,
+          settledAt: currentSlot * PREDICTION_ROUND_DURATION_MS,
+        };
+      }
+
       history.push({
-        roundId: formatSlotRoundId('andar_bahar', slot),
+        roundId,
         joker,
         winningSide: deal.winningSide,
-        andarPoolCoins: 0,
-        baharPoolCoins: 0,
+        andarPoolCoins,
+        baharPoolCoins,
       });
     }
+
+    const activeBets = this.getMergedAndarBaharBets(currentSlot);
+    const activeTotals = this.computeAndarBaharPoolTotals(activeBets);
 
     return {
       roundId: formatSlotRoundId('andar_bahar', currentSlot),
       phase: secondsLeft <= 3 ? 'locked' : 'open',
       secondsLeft,
       roundDurationSec: PREDICTION_ROUND_DURATION_SEC,
-      andarPoolCoins: 0,
-      baharPoolCoins: 0,
+      andarPoolCoins: activeTotals.andarPoolCoins,
+      baharPoolCoins: activeTotals.baharPoolCoins,
       joker: slotJoker(currentSlot),
+      lastSettled,
       history,
     };
   }
@@ -427,12 +615,52 @@ export class StandaloneRoundManager {
     };
   }
 
+  /**
+   * Replaces external Firestore-synced pool bets across all users and refreshes
+   * active pool totals & settled history deterministically so every device sees identical results.
+   */
+  syncFirestorePoolBets(externalBets: ExternalLivePoolBet[]): {
+    colourRound: PredictionRoundState;
+    numberRound: PredictionRoundState;
+    andarBaharRound: AndarBaharRoundState;
+  } {
+    this.externalPredictionBets.clear();
+    this.externalAndarBaharBets.clear();
+
+    const seen = new Set<string>();
+    for (const bet of externalBets) {
+      if (!bet || !bet.id || seen.has(bet.id)) continue;
+      seen.add(bet.id);
+      if (bet.gameId === 'colour_game' || bet.gameId === 'number_game') {
+        const key = `${bet.gameId}:${bet.slot}`;
+        const list = this.externalPredictionBets.get(key) || [];
+        list.push(bet);
+        this.externalPredictionBets.set(key, list);
+      } else if (bet.gameId === 'andar_bahar') {
+        const list = this.externalAndarBaharBets.get(bet.slot) || [];
+        list.push(bet);
+        this.externalAndarBaharBets.set(bet.slot, list);
+      }
+    }
+
+    this.colourRound = this.buildPredictionRoundSnapshot('colour_game', this.activeSlot, this.colourRound.secondsLeft);
+    this.numberRound = this.buildPredictionRoundSnapshot('number_game', this.activeSlot, this.numberRound.secondsLeft);
+    this.andarBaharRound = this.buildAndarBaharRoundSnapshot(this.activeSlot, this.andarBaharRound.secondsLeft);
+
+    return {
+      colourRound: this.colourRound,
+      numberRound: this.numberRound,
+      andarBaharRound: this.andarBaharRound,
+    };
+  }
+
   placePredictionBet(
     uid: string,
     gameId: 'colour_game' | 'number_game',
     pick: string,
-    stake: number
-  ): { ok: boolean; error?: string; roundId?: string; seedHash?: string; pick?: string } {
+    stake: number,
+    betId?: string
+  ): { ok: boolean; error?: string; roundId?: string; slot?: number; seedHash?: string; pick?: string } {
     const round = gameId === 'colour_game' ? this.colourRound : this.numberRound;
     if (round.phase !== 'open' || round.secondsLeft <= 3) {
       return { ok: false, error: 'Predictions are locked for the current round.' };
@@ -461,31 +689,36 @@ export class StandaloneRoundManager {
     if (!Number.isInteger(stake) || stake < 10 || stake > 5000) {
       return { ok: false, error: 'Stake must be between 10 and 5,000 virtual coins.' };
     }
-    const list = this.predictionBets.get(round.roundId) || [];
+    const list = this.localPredictionBets.get(round.roundId) || [];
     if (list.filter((b) => b.uid === uid).length >= 6) {
       return { ok: false, error: 'Maximum 6 picks per round reached.' };
     }
-    list.push({ uid, gameId, pick: normalizedPick, stake });
-    this.predictionBets.set(round.roundId, list);
+    list.push({ id: betId, uid, gameId, pick: normalizedPick, stake });
+    this.localPredictionBets.set(round.roundId, list);
 
+    const merged = this.getMergedPredictionBets(gameId, this.activeSlot);
     const updatedRound: PredictionRoundState = {
       ...round,
-      poolTotals: {
-        ...(round.poolTotals ?? {}),
-        [normalizedPick]: (round.poolTotals?.[normalizedPick] ?? 0) + stake,
-      },
+      poolTotals: this.computePoolTotals(merged),
     };
     if (gameId === 'colour_game') this.colourRound = updatedRound;
     else this.numberRound = updatedRound;
 
-    return { ok: true, roundId: updatedRound.roundId, seedHash: updatedRound.seedHash, pick: normalizedPick };
+    return {
+      ok: true,
+      roundId: updatedRound.roundId,
+      slot: this.activeSlot,
+      seedHash: updatedRound.seedHash,
+      pick: normalizedPick,
+    };
   }
 
   placeAndarBaharBet(
     uid: string,
     pick: 'andar' | 'bahar',
-    stake: number
-  ): { ok: boolean; error?: string; roundId?: string } {
+    stake: number,
+    betId?: string
+  ): { ok: boolean; error?: string; roundId?: string; slot?: number } {
     const round = this.andarBaharRound;
     if (round.phase !== 'open' || round.secondsLeft <= 3) {
       return { ok: false, error: 'Table bets are locked for the current deal.' };
@@ -496,18 +729,21 @@ export class StandaloneRoundManager {
     if (!Number.isInteger(stake) || stake < 10 || stake > 5000) {
       return { ok: false, error: 'Stake must be between 10 and 5,000 virtual coins.' };
     }
-    const list = this.andarBaharBets.get(round.roundId) || [];
+    const list = this.localAndarBaharBets.get(round.roundId) || [];
     if (list.filter((b) => b.uid === uid).length >= 6) {
       return { ok: false, error: 'Maximum 6 bets per Andar Bahar deal reached.' };
     }
-    list.push({ uid, pick, stake });
-    this.andarBaharBets.set(round.roundId, list);
+    list.push({ id: betId, uid, pick, stake });
+    this.localAndarBaharBets.set(round.roundId, list);
+
+    const merged = this.getMergedAndarBaharBets(this.activeSlot);
+    const totals = this.computeAndarBaharPoolTotals(merged);
     this.andarBaharRound = {
       ...round,
-      andarPoolCoins: round.andarPoolCoins + (pick === 'andar' ? stake : 0),
-      baharPoolCoins: round.baharPoolCoins + (pick === 'bahar' ? stake : 0),
+      andarPoolCoins: totals.andarPoolCoins,
+      baharPoolCoins: totals.baharPoolCoins,
     };
-    return { ok: true, roundId: round.roundId };
+    return { ok: true, roundId: round.roundId, slot: this.activeSlot };
   }
 
   private settlePredictionSlot(
@@ -517,13 +753,14 @@ export class StandaloneRoundManager {
     secondsLeft: number
   ): SignedReceipt[] {
     const prevRound = gameId === 'colour_game' ? this.colourRound : this.numberRound;
-    const bets = this.predictionBets.get(prevRound.roundId) || [];
-    const { winningNumber, winningColour } = computePredictionCandidateOutcome(gameId, finishedSlot, bets);
+    const allBets = this.getMergedPredictionBets(gameId, finishedSlot);
+    const localBets = this.localPredictionBets.get(prevRound.roundId) || [];
+    const { winningNumber, winningColour } = computePredictionCandidateOutcome(gameId, finishedSlot, allBets);
     const seedReveal = buildPredictionSeedReveal(gameId, finishedSlot, winningNumber);
     const seedHash = sha256Hex(seedReveal);
 
     const receipts: SignedReceipt[] = [];
-    for (const bet of bets) {
+    for (const bet of localBets) {
       let won = false;
       let multiplier = 0;
       if (bet.pick === 'crimson' || bet.pick === 'emerald' || bet.pick === 'violet') {
@@ -561,7 +798,7 @@ export class StandaloneRoundManager {
         })
       );
     }
-    this.predictionBets.delete(prevRound.roundId);
+    this.localPredictionBets.delete(prevRound.roundId);
 
     const settledSnapshot: NonNullable<PredictionRoundState['lastSettled']> = {
       roundId: prevRound.roundId,
@@ -585,6 +822,7 @@ export class StandaloneRoundManager {
 
     const nextNum = deterministicNumberForSlot(gameId, nextSlot);
     const nextSeedHash = sha256Hex(buildPredictionSeedReveal(gameId, nextSlot, nextNum));
+    const nextMerged = this.getMergedPredictionBets(gameId, nextSlot);
 
     const nextRound: PredictionRoundState = {
       roundId: formatSlotRoundId(gameId, nextSlot),
@@ -593,7 +831,7 @@ export class StandaloneRoundManager {
       secondsLeft,
       roundDurationSec: PREDICTION_ROUND_DURATION_SEC,
       seedHash: nextSeedHash,
-      poolTotals: {},
+      poolTotals: this.computePoolTotals(nextMerged),
       lastSettled: settledSnapshot,
       history: nextHistory,
     };
@@ -606,20 +844,14 @@ export class StandaloneRoundManager {
 
   private settleAndarBaharSlot(finishedSlot: number, nextSlot: number, secondsLeft: number): SignedReceipt[] {
     const prevRound = this.andarBaharRound;
-    const bets = this.andarBaharBets.get(prevRound.roundId) || [];
-    let andarTotal = 0;
-    let baharTotal = 0;
-    for (const b of bets) {
-      if (b.pick === 'andar') andarTotal += b.stake;
-      else baharTotal += b.stake;
-    }
-
-    const targetSide: 'andar' | 'bahar' | undefined =
-      andarTotal > baharTotal ? 'bahar' : baharTotal > andarTotal ? 'andar' : undefined;
+    const allBets = this.getMergedAndarBaharBets(finishedSlot);
+    const localBets = this.localAndarBaharBets.get(prevRound.roundId) || [];
+    const { andarPoolCoins: andarTotal, baharPoolCoins: baharTotal } = this.computeAndarBaharPoolTotals(allBets);
+    const targetSide = this.resolveAndarBaharTargetSide(finishedSlot, andarTotal, baharTotal);
     const deal = buildStandaloneAndarBaharDeal(finishedSlot, prevRound.joker, targetSide);
 
     const receipts: SignedReceipt[] = [];
-    for (const bet of bets) {
+    for (const bet of localBets) {
       const won = bet.pick === deal.winningSide;
       const payout = won ? Math.round(bet.stake * 1.95) : 0;
       receipts.push(
@@ -636,7 +868,7 @@ export class StandaloneRoundManager {
         })
       );
     }
-    this.andarBaharBets.delete(prevRound.roundId);
+    this.localAndarBaharBets.delete(prevRound.roundId);
 
     const lastSettled = {
       roundId: prevRound.roundId,
@@ -649,13 +881,16 @@ export class StandaloneRoundManager {
       settledAt: nextSlot * PREDICTION_ROUND_DURATION_MS,
     };
 
+    const nextMerged = this.getMergedAndarBaharBets(nextSlot);
+    const nextTotals = this.computeAndarBaharPoolTotals(nextMerged);
+
     this.andarBaharRound = {
       roundId: formatSlotRoundId('andar_bahar', nextSlot),
       phase: secondsLeft <= 3 ? 'locked' : 'open',
       secondsLeft,
       roundDurationSec: PREDICTION_ROUND_DURATION_SEC,
-      andarPoolCoins: 0,
-      baharPoolCoins: 0,
+      andarPoolCoins: nextTotals.andarPoolCoins,
+      baharPoolCoins: nextTotals.baharPoolCoins,
       joker: slotJoker(nextSlot),
       lastSettled,
       history: [
@@ -764,9 +999,9 @@ export class StandaloneRoundManager {
       this.activeSlot = nextSlot;
     } else if (nextSlot < this.activeSlot) {
       this.activeSlot = nextSlot;
-      this.colourRound = this.buildInitialPredictionRound('colour_game', nextSlot, secondsLeft);
-      this.numberRound = this.buildInitialPredictionRound('number_game', nextSlot, secondsLeft);
-      this.andarBaharRound = this.buildInitialAndarBaharRound(nextSlot, secondsLeft);
+      this.colourRound = this.buildPredictionRoundSnapshot('colour_game', nextSlot, secondsLeft);
+      this.numberRound = this.buildPredictionRoundSnapshot('number_game', nextSlot, secondsLeft);
+      this.andarBaharRound = this.buildAndarBaharRoundSnapshot(nextSlot, secondsLeft);
     } else {
       this.colourRound = { ...this.colourRound, secondsLeft, phase };
       this.numberRound = { ...this.numberRound, secondsLeft, phase };

@@ -14,7 +14,14 @@ import {
   saveUploadedApk,
 } from '../src/server/apkStorage.ts';
 import { findBestCandyMove } from '../src/shared/candyEngine.ts';
-import { PREDICTION_ROUND_DURATION_MS, sha256Hex, StandaloneRoundManager } from '../src/shared/standaloneRoundEngine.ts';
+import {
+  formatSlotRoundId,
+  isStandaloneHigherWinSlot,
+  PREDICTION_ROUND_DURATION_MS,
+  sha256Hex,
+  StandaloneRoundManager,
+  type ExternalLivePoolBet,
+} from '../src/shared/standaloneRoundEngine.ts';
 import {
   applyLudoMove,
   createInitialLudoState,
@@ -341,7 +348,13 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     const sample = 'colour_game:1700000000000:4:abcd1234';
     expect(sha256Hex(sample)).toBe(cryptoNode.createHash('sha256').update(sample).digest('hex'));
 
-    const baseSlot = 45000000;
+    let baseSlot = 45000000;
+    while (
+      isStandaloneHigherWinSlot('colour_game', baseSlot) ||
+      isStandaloneHigherWinSlot('number_game', baseSlot)
+    ) {
+      baseSlot++;
+    }
     const tStart = baseSlot * PREDICTION_ROUND_DURATION_MS + 2000; // 38s left
     const manager = new StandaloneRoundManager(tStart);
 
@@ -349,8 +362,8 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     expect(manager.colourRound.phase).toBe('open');
     expect(manager.numberRound.secondsLeft).toBe(38);
     expect(manager.numberRound.phase).toBe('open');
-    expect(manager.colourRound.history.length).toBe(8);
-    expect(manager.numberRound.history.length).toBe(8);
+    expect(manager.colourRound.history.length).toBe(10);
+    expect(manager.numberRound.history.length).toBe(10);
 
     // Place standalone Colour & Number bets
     const cBet1 = manager.placePredictionBet('u_static_1', 'colour_game', 'emerald', 500);
@@ -381,5 +394,134 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
       settledTick.colourRound.lastSettled!.seedHash
     );
   });
+
+  it('Guarantees identical cross-user results and ~20% occasional higher-bet wins on server and static hosts', () => {
+    // 1. Server engine occasional higher-bet wins (round sequence + explicit policy)
+    gameEngine.colourRound.secondsLeft = 12;
+    gameEngine.colourRound.phase = 'open';
+    gameEngine.placePredictionBet('u_high_1', 'colour_game', 'emerald', 800);
+    gameEngine.placePredictionBet('u_high_2', 'colour_game', 'crimson', 100);
+    gameEngine.placePredictionBet('u_high_3', 'colour_game', 'violet', 100);
+    gameEngine.settleRound('colour_game', 'highest');
+    expect(gameEngine.colourRound.lastSettled?.colour).toBe('emerald');
+
+    gameEngine.andarBaharRound.secondsLeft = 12;
+    gameEngine.andarBaharRound.phase = 'open';
+    gameEngine.placeAndarBaharBet('u_ab_high_1', 'andar', 700);
+    gameEngine.placeAndarBaharBet('u_ab_high_2', 'bahar', 100);
+    gameEngine.settleAndarBaharRound('highest');
+    expect(gameEngine.andarBaharRound.lastSettled?.winningSide).toBe('andar');
+
+    // 2. StandaloneRoundManager: Two separate browsers receiving multi-user bets in different order get identical results
+    let lowSlot = 45000001;
+    while (
+      isStandaloneHigherWinSlot('colour_game', lowSlot) ||
+      isStandaloneHigherWinSlot('number_game', lowSlot) ||
+      isStandaloneHigherWinSlot('andar_bahar', lowSlot)
+    ) {
+      lowSlot++;
+    }
+    let highSlot = 45000001;
+    while (!isStandaloneHigherWinSlot('colour_game', highSlot)) {
+      highSlot++;
+    }
+
+    const deviceA = new StandaloneRoundManager(lowSlot * PREDICTION_ROUND_DURATION_MS + 3000);
+    const deviceB = new StandaloneRoundManager(lowSlot * PREDICTION_ROUND_DURATION_MS + 3000);
+
+    const betA = deviceA.placePredictionBet('user_a', 'colour_game', 'emerald', 600, 'bet_a1');
+    expect(betA.ok).toBe(true);
+
+    const sharedBets: ExternalLivePoolBet[] = [
+      {
+        id: 'bet_a1',
+        roundId: formatSlotRoundId('colour_game', lowSlot),
+        gameId: 'colour_game',
+        slot: lowSlot,
+        userId: 'user_a',
+        pick: 'emerald',
+        stake: 600,
+      },
+      {
+        id: 'bet_b1',
+        roundId: formatSlotRoundId('colour_game', lowSlot),
+        gameId: 'colour_game',
+        slot: lowSlot,
+        userId: 'user_b',
+        pick: 'crimson',
+        stake: 150,
+      },
+      {
+        id: 'bet_c1',
+        roundId: formatSlotRoundId('colour_game', lowSlot),
+        gameId: 'colour_game',
+        slot: lowSlot,
+        userId: 'user_c',
+        pick: 'violet',
+        stake: 150,
+      },
+      {
+        id: 'bet_ab1',
+        roundId: formatSlotRoundId('andar_bahar', lowSlot),
+        gameId: 'andar_bahar',
+        slot: lowSlot,
+        userId: 'user_a',
+        pick: 'andar',
+        stake: 500,
+      },
+      {
+        id: 'bet_ab2',
+        roundId: formatSlotRoundId('andar_bahar', lowSlot),
+        gameId: 'andar_bahar',
+        slot: lowSlot,
+        userId: 'user_b',
+        pick: 'bahar',
+        stake: 100,
+      },
+    ];
+
+    deviceA.syncFirestorePoolBets(sharedBets);
+    // Device B receives same bets in reverse order
+    deviceB.syncFirestorePoolBets([...sharedBets].reverse());
+
+    // Dedup ensures bet_a1 isn't double counted on deviceA, and both devices see identical pools
+    expect(deviceA.colourRound.poolTotals).toEqual({ emerald: 600, crimson: 150, violet: 150 });
+    expect(deviceB.colourRound.poolTotals).toEqual(deviceA.colourRound.poolTotals);
+    expect(deviceA.andarBaharRound.andarPoolCoins).toBe(500);
+    expect(deviceB.andarBaharRound.andarPoolCoins).toBe(500);
+
+    const tickA = deviceA.tick((lowSlot + 1) * PREDICTION_ROUND_DURATION_MS + 500);
+    const tickB = deviceB.tick((lowSlot + 1) * PREDICTION_ROUND_DURATION_MS + 500);
+    expect(tickA.colourRound.lastSettled).toEqual(tickB.colourRound.lastSettled);
+    expect(tickA.colourRound.lastSettled?.colour).toBe('crimson');
+    expect(tickA.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
+    expect(tickB.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
+
+    // 3. Standalone higher-bet-wins slot (~20%) lets the highest pooled option win for everyone
+    const highMgr = new StandaloneRoundManager(highSlot * PREDICTION_ROUND_DURATION_MS + 3000);
+    highMgr.syncFirestorePoolBets([
+      {
+        id: 'h_1',
+        roundId: formatSlotRoundId('colour_game', highSlot),
+        gameId: 'colour_game',
+        slot: highSlot,
+        userId: 'user_1',
+        pick: 'emerald',
+        stake: 900,
+      },
+      {
+        id: 'h_2',
+        roundId: formatSlotRoundId('colour_game', highSlot),
+        gameId: 'colour_game',
+        slot: highSlot,
+        userId: 'user_2',
+        pick: 'crimson',
+        stake: 100,
+      },
+    ]);
+    const settledHigh = highMgr.tick((highSlot + 1) * PREDICTION_ROUND_DURATION_MS + 500);
+    expect(settledHigh.colourRound.lastSettled?.colour).toBe('emerald');
+  });
 });
+
 

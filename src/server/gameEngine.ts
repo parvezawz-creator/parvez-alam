@@ -195,6 +195,9 @@ class MalamalServerEngine {
   andarBaharRound: AndarBaharRoundState;
   private colourSeed = '';
   private numberSeed = '';
+  private colourRoundSeq = 0;
+  private numberRoundSeq = 0;
+  private andarBaharRoundSeq = 0;
   activeBets = new Map<string, Array<{ uid: string; gameId: 'colour_game' | 'number_game'; pick: string; stake: number }>>();
   andarBaharBets = new Map<string, Array<{ uid: string; pick: 'andar' | 'bahar'; stake: number }>>();
 
@@ -444,9 +447,17 @@ class MalamalServerEngine {
     };
   }
 
+  private shouldAllowHigherBetWin(seq: number): boolean {
+    // ~20% irregular 30-round cycle so higher-staked pool options win occasionally
+    const higherWinSteps = new Set([4, 9, 13, 18, 23, 27]);
+    const step = ((Math.max(1, seq) - 1) % 30) + 1;
+    return higherWinSteps.has(step);
+  }
+
   private computeCandidateOutcome(
     gameId: 'colour_game' | 'number_game',
-    bets: Array<{ uid: string; gameId: 'colour_game' | 'number_game'; pick: string; stake: number }>
+    bets: Array<{ uid: string; gameId: 'colour_game' | 'number_game'; pick: string; stake: number }>,
+    allowHigherWin = false
   ): { winningNumber: number; winningColour: 'crimson' | 'emerald' | 'violet' } {
     const getColour = (n: number): 'crimson' | 'emerald' | 'violet' =>
       n === 0 || n === 5 ? 'violet' : n % 2 === 0 ? 'emerald' : 'crimson';
@@ -498,7 +509,17 @@ class MalamalServerEngine {
       candidates.push({ num, col, liability, stakeExposure });
     }
 
-    // Highest-bet-loses rule: choose outcome with lowest total payout liability (tie-break by lowest staked exposure)
+    if (allowHigherWin) {
+      // Occasional (~20%) higher-bet-wins round: pick candidate with highest staked pool exposure (tie-break highest liability)
+      const maxExposure = Math.max(...candidates.map((c) => c.stakeExposure));
+      const topExposurePool = candidates.filter((c) => c.stakeExposure === maxExposure);
+      const maxLiability = Math.max(...topExposurePool.map((c) => c.liability));
+      const highestPool = topExposurePool.filter((c) => c.liability === maxLiability);
+      const chosen = highestPool[crypto.randomInt(0, highestPool.length)];
+      return { winningNumber: chosen.num, winningColour: chosen.col };
+    }
+
+    // Default (~80%): highest-bet-loses rule (lowest total payout liability, tie-break lowest staked exposure)
     const minLiability = Math.min(...candidates.map((c) => c.liability));
     const minLiabilityPool = candidates.filter((c) => c.liability === minLiability);
     const minExposure = Math.min(...minLiabilityPool.map((c) => c.stakeExposure));
@@ -507,10 +528,17 @@ class MalamalServerEngine {
     return { winningNumber: chosen.num, winningColour: chosen.col };
   }
 
-  settleRound(gameId: 'colour_game' | 'number_game') {
+  settleRound(gameId: 'colour_game' | 'number_game', policyOverride: 'auto' | 'lowest' | 'highest' = 'auto') {
     const round = gameId === 'colour_game' ? this.colourRound : this.numberRound;
     const bets = this.activeBets.get(round.roundId) || [];
-    const { winningNumber, winningColour } = this.computeCandidateOutcome(gameId, bets);
+    const seq = gameId === 'colour_game' ? ++this.colourRoundSeq : ++this.numberRoundSeq;
+    const allowHigherWin =
+      policyOverride === 'highest'
+        ? true
+        : policyOverride === 'lowest'
+          ? false
+          : this.shouldAllowHigherBetWin(seq);
+    const { winningNumber, winningColour } = this.computeCandidateOutcome(gameId, bets, allowHigherWin);
 
     // Compute verifiable SHA-256 settlement audit hash matching the final settled outcome
     const seed = `${gameId}:${Date.now()}:${winningNumber}:${crypto.randomBytes(12).toString('hex')}`;
@@ -1277,9 +1305,17 @@ class MalamalServerEngine {
     };
   }
 
-  settleAndarBaharRound() {
+  settleAndarBaharRound(policyOverride: 'auto' | 'lowest' | 'highest' = 'auto') {
     const round = this.andarBaharRound;
     const bets = this.andarBaharBets.get(round.roundId) || [];
+    const seq = ++this.andarBaharRoundSeq;
+    const allowHigherWin =
+      policyOverride === 'highest'
+        ? true
+        : policyOverride === 'lowest'
+          ? false
+          : this.shouldAllowHigherBetWin(seq);
+
     let andarTotal = 0;
     let baharTotal = 0;
     for (const b of bets) {
@@ -1287,9 +1323,17 @@ class MalamalServerEngine {
       else baharTotal += b.stake;
     }
 
-    // Highest-bet-loses rule: side with higher staked pool loses; equal or empty pool settles randomly
+    // ~80% highest-bet-loses, ~20% higher-bet-wins; equal or empty pool settles randomly
     const targetWinningSide: 'andar' | 'bahar' | undefined =
-      andarTotal > baharTotal ? 'bahar' : baharTotal > andarTotal ? 'andar' : undefined;
+      andarTotal === baharTotal
+        ? undefined
+        : allowHigherWin
+          ? andarTotal > baharTotal
+            ? 'andar'
+            : 'bahar'
+          : andarTotal > baharTotal
+            ? 'bahar'
+            : 'andar';
 
     const deal = this.buildAndarBaharDealForSide(targetWinningSide, round.joker);
     round.phase = 'settled';

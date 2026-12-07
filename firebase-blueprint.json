@@ -196,6 +196,22 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "userId", "displayName", "userEmail", "category", "priority", "subject", "message", "status", "adminReply", "repliedBy", "createdAt", "updatedAt"]
+    },
+    "LivePoolBet": {
+      "title": "LivePoolBet",
+      "description": "Shared non-PII round pool wager used to synchronize Colour Prediction, Number Prediction, and Andar Bahar results across all users.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "roundId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gameId": { "type": "string", "enum": ["colour_game", "number_game", "andar_bahar"] },
+        "slot": { "type": "integer" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pick": { "type": "string", "enum": ["crimson", "emerald", "violet", "big", "small", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "andar", "bahar"] },
+        "stake": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "roundId", "gameId", "slot", "userId", "pick", "stake", "createdAt"]
     }
   },
   "firestore": {
@@ -246,6 +262,10 @@
     "/supportTickets/{ticketId}": {
       "schema": { "$ref": "#/entities/SupportTicket" },
       "description": "Player help & support tickets and official admin replies."
+    },
+    "/livePoolBets/{betId}": {
+      "schema": { "$ref": "#/entities/LivePoolBet" },
+      "description": "Shared non-PII prediction and Andar Bahar pool bets for cross-device result consistency."
     }
   }
 }

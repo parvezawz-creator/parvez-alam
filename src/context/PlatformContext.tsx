@@ -31,7 +31,11 @@ import {
 } from '../lib/firebase.ts';
 import { soundFx } from '../lib/sound.ts';
 import { DEFAULT_GAME_CONFIGS, DEFAULT_TOURNAMENTS } from '../shared/catalog.ts';
-import { StandaloneRoundManager } from '../shared/standaloneRoundEngine.ts';
+import {
+  PREDICTION_ROUND_DURATION_MS,
+  StandaloneRoundManager,
+  type ExternalLivePoolBet,
+} from '../shared/standaloneRoundEngine.ts';
 import type {
   AdminRole,
   AndarBaharRoundState,
@@ -244,6 +248,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalDefaultTab, setAuthModalDefaultTab] = useState<AuthModalTab>('google');
 
+  const [poolWindowEpoch, setPoolWindowEpoch] = useState<number>(() =>
+    Math.floor(Math.floor(Date.now() / PREDICTION_ROUND_DURATION_MS) / 12)
+  );
   const wsRef = useRef<WebSocket | null>(null);
   const walletRef = useRef<VirtualWallet | null>(null);
   walletRef.current = wallet;
@@ -718,6 +725,54 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     };
   }, [authReady, user]);
 
+  // Shared Firestore pool synchronization on static deployments (Vercel / Netlify)
+  useEffect(() => {
+    if (!authReady || !user || backendAvailable !== false) return;
+
+    const anchorSlot = Math.max(0, poolWindowEpoch * 12 - 12);
+    const poolQuery = query(
+      collection(db, 'livePoolBets'),
+      where('slot', '>=', anchorSlot),
+      orderBy('slot', 'desc'),
+      limit(100)
+    );
+
+    const unsub = onSnapshot(
+      poolQuery,
+      (snap) => {
+        const bets: ExternalLivePoolBet[] = snap.docs
+          .map((d) => {
+            const data = d.data() as Record<string, unknown>;
+            const gameId = data.gameId;
+            if (gameId !== 'colour_game' && gameId !== 'number_game' && gameId !== 'andar_bahar') {
+              return null;
+            }
+            return {
+              id: String(data.id || d.id),
+              roundId: String(data.roundId || ''),
+              gameId,
+              slot: Number(data.slot || 0),
+              userId: String(data.userId || ''),
+              pick: String(data.pick || ''),
+              stake: Number(data.stake || 0),
+            };
+          })
+          .filter((b): b is ExternalLivePoolBet => b !== null);
+
+        if (!standaloneManagerRef.current) {
+          standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
+        }
+        const synced = standaloneManagerRef.current.syncFirestorePoolBets(bets);
+        setColourRound(synced.colourRound);
+        setNumberRound(synced.numberRound);
+        setAndarBaharRound(synced.andarBaharRound);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'livePoolBets')
+    );
+
+    return () => unsub();
+  }, [authReady, user, backendAvailable, poolWindowEpoch]);
+
   // Apply signed server receipt to Firestore wallet & ledger
   const applyServerReceipt = useCallback(
     async (
@@ -1051,6 +1106,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
       }
       const snap = standaloneManagerRef.current.tick(Date.now());
+      const nextEpoch = Math.floor(standaloneManagerRef.current.getActiveSlot() / 12);
+      setPoolWindowEpoch((prev) => (prev === nextEpoch ? prev : nextEpoch));
       setColourRound(snap.colourRound);
       setNumberRound(snap.numberRound);
       setAndarBaharRound(snap.andarBaharRound);
@@ -1158,8 +1215,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       if (!standaloneManagerRef.current) {
         standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
       }
+      const betId = makeId('bet');
       const uid = auth.currentUser?.uid || 'guest';
-      const res = standaloneManagerRef.current.placePredictionBet(uid, gameId, pick, stake);
+      const res = standaloneManagerRef.current.placePredictionBet(uid, gameId, pick, stake, betId);
       if (!res.ok) {
         throw new Error(res.error || 'Unable to lock prediction.');
       }
@@ -1167,6 +1225,23 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         setColourRound({ ...standaloneManagerRef.current.colourRound });
       } else {
         setNumberRound({ ...standaloneManagerRef.current.numberRound });
+      }
+
+      if (auth.currentUser && res.roundId && typeof res.slot === 'number' && res.pick) {
+        try {
+          await setDoc(doc(db, 'livePoolBets', betId), {
+            id: betId,
+            roundId: res.roundId,
+            gameId,
+            slot: res.slot,
+            userId: auth.currentUser.uid,
+            pick: res.pick,
+            stake,
+            createdAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `livePoolBets/${betId}`);
+        }
       }
       return res;
     },
@@ -1184,12 +1259,30 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       if (!standaloneManagerRef.current) {
         standaloneManagerRef.current = new StandaloneRoundManager(Date.now());
       }
+      const betId = makeId('bet');
       const uid = auth.currentUser?.uid || 'guest';
-      const res = standaloneManagerRef.current.placeAndarBaharBet(uid, pick, stake);
+      const res = standaloneManagerRef.current.placeAndarBaharBet(uid, pick, stake, betId);
       if (!res.ok) {
         throw new Error(res.error || 'Unable to lock Andar Bahar bet.');
       }
       setAndarBaharRound({ ...standaloneManagerRef.current.andarBaharRound });
+
+      if (auth.currentUser && res.roundId && typeof res.slot === 'number') {
+        try {
+          await setDoc(doc(db, 'livePoolBets', betId), {
+            id: betId,
+            roundId: res.roundId,
+            gameId: 'andar_bahar',
+            slot: res.slot,
+            userId: auth.currentUser.uid,
+            pick,
+            stake,
+            createdAt: serverTimestamp(),
+          });
+        } catch (error) {
+          handleFirestoreError(error, OperationType.WRITE, `livePoolBets/${betId}`);
+        }
+      }
       return res;
     },
     [apiFetch]

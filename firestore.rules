@@ -203,6 +203,23 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidLivePoolBet(data) {
+      return data.keys().hasAll(['id', 'roundId', 'gameId', 'slot', 'userId', 'pick', 'stake', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'roundId', 'gameId', 'slot', 'userId', 'pick', 'stake', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.roundId) &&
+        data.gameId in ['colour_game', 'number_game', 'andar_bahar'] &&
+        data.slot is int && data.slot >= 0 &&
+        isValidId(data.userId) &&
+        (
+          (data.gameId == 'andar_bahar' && data.pick in ['andar', 'bahar']) ||
+          (data.gameId in ['colour_game', 'number_game'] &&
+            data.pick in ['crimson', 'emerald', 'violet', 'big', 'small', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
+        ) &&
+        data.stake is int && data.stake >= 10 && data.stake <= 5000 &&
+        data.createdAt is timestamp;
+    }
+
     match /users/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -452,6 +469,18 @@ service cloud.firestore {
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
         );
       allow delete: if false;
+    }
+
+    match /livePoolBets/{betId} {
+      allow get: if isValidId(betId) && isSignedIn();
+      allow list: if isSignedIn() && resource.data.slot >= 0;
+      allow create: if isValidId(betId) &&
+        isSignedIn() &&
+        isValidLivePoolBet(incoming()) &&
+        incoming().id == betId &&
+        incoming().userId == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }
