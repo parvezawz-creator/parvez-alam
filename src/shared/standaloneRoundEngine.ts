@@ -113,14 +113,14 @@ function hashSeedUint32(seed: string): number {
 }
 
 /**
- * Deterministic per-slot (~20%) check so ALL connected browsers/devices agree
- * on whether a given UTC epoch slot allows the higher-staked option to win.
+ * Deterministic per-slot (45% higher-win / 55% lower-win) check so ALL connected
+ * browsers/devices agree on whether a UTC epoch slot lets the higher-staked option win.
  */
 export function isStandaloneHigherWinSlot(
   gameId: 'colour_game' | 'number_game' | 'andar_bahar',
   slot: number
 ): boolean {
-  return hashSeedUint32(`higher_win:${gameId}:${slot}`) % 5 === 0;
+  return hashSeedUint32(`higher_win:${gameId}:${slot}`) % 20 < 9;
 }
 
 function deterministicNumberForSlot(gameId: 'colour_game' | 'number_game', slot: number): number {

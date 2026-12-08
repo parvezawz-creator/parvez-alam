@@ -220,6 +220,25 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidLudoRoom(data) {
+      return data.keys().hasAll(['roomCode', 'hostUid', 'status', 'maxPlayers', 'entryFee', 'potCoins', 'turnSeat', 'winnerUid', 'playerUids', 'stateJson', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomCode', 'hostUid', 'status', 'maxPlayers', 'entryFee', 'potCoins', 'turnSeat', 'winnerUid', 'playerUids', 'stateJson', 'createdAt', 'updatedAt']) &&
+        isValidId(data.roomCode) &&
+        data.roomCode.size() >= 4 && data.roomCode.size() <= 16 &&
+        isValidId(data.hostUid) &&
+        data.status in ['waiting', 'active', 'completed'] &&
+        data.maxPlayers is int && data.maxPlayers >= 2 && data.maxPlayers <= 4 &&
+        data.entryFee is int && data.entryFee >= 0 && data.entryFee <= 10000 &&
+        data.potCoins is int && data.potCoins >= 0 &&
+        data.turnSeat is int && data.turnSeat >= 0 && data.turnSeat <= 3 &&
+        data.winnerUid is string && data.winnerUid.size() <= 128 &&
+        data.playerUids is list && data.playerUids.size() >= 1 && data.playerUids.size() <= 4 &&
+        data.playerUids[0] is string &&
+        data.stateJson is string && data.stateJson.size() >= 2 && data.stateJson.size() <= 16000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -481,6 +500,45 @@ service cloud.firestore {
         incoming().userId == request.auth.uid &&
         incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /ludoRooms/{roomCode} {
+      allow get: if isValidId(roomCode) && isSignedIn();
+      allow list: if isSignedIn() && request.auth.uid in resource.data.playerUids;
+      allow create: if isValidId(roomCode) &&
+        isSignedIn() &&
+        isValidLudoRoom(incoming()) &&
+        incoming().roomCode == roomCode &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().turnSeat == 0 &&
+        incoming().winnerUid == '' &&
+        incoming().playerUids.size() == 1 &&
+        request.auth.uid in incoming().playerUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roomCode) &&
+        isSignedIn() &&
+        isValidLudoRoom(incoming()) &&
+        incoming().roomCode == existing().roomCode &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().maxPlayers == existing().maxPlayers &&
+        incoming().entryFee == existing().entryFee &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status != 'completed' &&
+        (
+          (existing().status == 'waiting' &&
+            existing().playerUids.size() < existing().maxPlayers &&
+            !(request.auth.uid in existing().playerUids) &&
+            request.auth.uid in incoming().playerUids &&
+            incoming().playerUids.size() == existing().playerUids.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerUids', 'status', 'potCoins', 'stateJson', 'updatedAt'])) ||
+          (request.auth.uid in existing().playerUids &&
+            incoming().playerUids == existing().playerUids &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'turnSeat', 'winnerUid', 'potCoins', 'stateJson', 'updatedAt']))
+        );
+      allow delete: if false;
     }
   }
 }

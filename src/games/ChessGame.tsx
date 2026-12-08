@@ -253,8 +253,8 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
     <div>
       <MultiplayerRoomBar gameId="chess" entryFee={entryFee} onPracticeStart={resetPractice} />
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,520px)_1fr]">
-        <div className="space-y-2.5 rounded-xl border border-slate-800 bg-[#0b1128] p-3">
+      <div className="grid gap-6 lg:grid-cols-[508px_1fr]">
+        <div className="space-y-2.5 overflow-x-auto rounded-xl border border-slate-800 bg-[#0b1128] p-3">
           {/* Top Player 10:00 Clock (Black) with 120Hz drain bar */}
           <div
             className={`overflow-hidden rounded-lg border text-xs ${
@@ -283,56 +283,58 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
             </div>
           </div>
 
-          <div className="grid aspect-square grid-cols-8 overflow-hidden rounded-lg border border-slate-700">
-            {chess.board.map((row, r) =>
-              row.map((piece, c) => {
-                const isDark = (r + c) % 2 === 1;
-                const isSel = selected?.[0] === r && selected?.[1] === c;
-                const isLast =
-                  lastMove &&
-                  ((lastMove.from[0] === r && lastMove.from[1] === c) ||
-                    (lastMove.to[0] === r && lastMove.to[1] === c));
-                const isLegal = legalTargets.some(([tr, tc]) => tr === r && tc === c);
+          <div className="mx-auto h-[312px] w-[312px] shrink-0 sm:h-[432px] sm:w-[432px] lg:h-[480px] lg:w-[480px]">
+            <div className="grid h-full w-full grid-cols-8 grid-rows-8 overflow-hidden rounded-lg border-2 border-slate-700 select-none">
+              {chess.board.map((row, r) =>
+                row.map((piece, c) => {
+                  const isDark = (r + c) % 2 === 1;
+                  const isSel = selected?.[0] === r && selected?.[1] === c;
+                  const isLast =
+                    lastMove &&
+                    ((lastMove.from[0] === r && lastMove.from[1] === c) ||
+                      (lastMove.to[0] === r && lastMove.to[1] === c));
+                  const isLegal = legalTargets.some(([tr, tc]) => tr === r && tc === c);
 
-                return (
-                  <button
-                    key={`${r}-${c}`}
-                    type="button"
-                    onClick={() => handleSquareClick(r, c)}
-                    className={`relative flex items-center justify-center text-2xl transition-colors duration-150 sm:text-3xl ${
-                      isSel
-                        ? 'bg-sky-500/45'
-                        : isLast
-                          ? isDark
-                            ? 'bg-amber-500/25'
-                            : 'bg-amber-400/25'
-                          : isDark
-                            ? 'bg-[#172144] hover:bg-[#1f2c59]'
-                            : 'bg-[#2a3868] hover:bg-[#32437a]'
-                    }`}
-                  >
-                    {isLegal && (
-                      <span
-                        className={`gpu-smooth pointer-events-none absolute rounded-full ${
-                          piece ? 'h-9 w-9 border-2 border-amber-400' : 'h-3 w-3 bg-sky-400/80'
-                        }`}
-                      />
-                    )}
-                    {piece && (
-                      <span
-                        className={`gpu-smooth transition-transform duration-150 ${isSel ? 'scale-110' : ''} ${
-                          piece.color === 'w'
-                            ? 'text-slate-50 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]'
-                            : 'text-amber-300 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]'
-                        }`}
-                      >
-                        {pieceGlyph(piece)}
-                      </span>
-                    )}
-                  </button>
-                );
-              })
-            )}
+                  return (
+                    <button
+                      key={`${r}-${c}`}
+                      type="button"
+                      onClick={() => handleSquareClick(r, c)}
+                      className={`relative flex h-full w-full items-center justify-center overflow-hidden p-0 text-2xl leading-none transition-colors duration-150 sm:text-[32px] lg:text-[36px] ${
+                        isSel
+                          ? 'bg-sky-500/45 ring-2 ring-inset ring-sky-300'
+                          : isLast
+                            ? isDark
+                              ? 'bg-amber-500/25'
+                              : 'bg-amber-400/25'
+                            : isDark
+                              ? 'bg-[#172144] hover:bg-[#1f2c59]'
+                              : 'bg-[#2a3868] hover:bg-[#32437a]'
+                      }`}
+                    >
+                      {isLegal && (
+                        <span
+                          className={`pointer-events-none absolute rounded-full ${
+                            piece ? 'h-8 w-8 border-2 border-amber-400 sm:h-10 sm:w-10' : 'h-3 w-3 bg-sky-400/80'
+                          }`}
+                        />
+                      )}
+                      {piece && (
+                        <span
+                          className={`pointer-events-none select-none leading-none ${
+                            piece.color === 'w'
+                              ? 'text-slate-50 drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]'
+                              : 'text-amber-300 drop-shadow-[0_1px_2px_rgba(0,0,0,0.9)]'
+                          }`}
+                        >
+                          {pieceGlyph(piece)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
           </div>
 
           {/* Bottom Player 10:00 Clock (White) with 120Hz drain bar */}

@@ -212,6 +212,26 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "roundId", "gameId", "slot", "userId", "pick", "stake", "createdAt"]
+    },
+    "LudoRoom": {
+      "title": "LudoRoom",
+      "description": "Shared real-time Ludo multiplayer room synced by Room Code when WebSocket server is unavailable.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["waiting", "active", "completed"] },
+        "maxPlayers": { "type": "integer" },
+        "entryFee": { "type": "integer" },
+        "potCoins": { "type": "integer" },
+        "turnSeat": { "type": "integer" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "playerUids": { "type": "array" },
+        "stateJson": { "type": "string", "minLength": 2, "maxLength": 16000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "hostUid", "status", "maxPlayers", "entryFee", "potCoins", "turnSeat", "winnerUid", "playerUids", "stateJson", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -266,6 +286,10 @@
     "/livePoolBets/{betId}": {
       "schema": { "$ref": "#/entities/LivePoolBet" },
       "description": "Shared non-PII prediction and Andar Bahar pool bets for cross-device result consistency."
+    },
+    "/ludoRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/LudoRoom" },
+      "description": "Shared non-PII Room Code Ludo multiplayer sessions for cross-user gameplay."
     }
   }
 }

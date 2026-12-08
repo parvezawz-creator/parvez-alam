@@ -85,6 +85,23 @@ async function startServer() {
     });
   });
 
+  app.get('/api/rooms/:roomCode', (req, res) => {
+    const code = String(req.params.roomCode || '').trim().toUpperCase();
+    const room = gameEngine.rooms.get(code);
+    if (!room) {
+      res.status(404).json({ error: 'Room code not found.' });
+      return;
+    }
+    res.json({
+      roomCode: room.roomCode,
+      gameId: room.gameId,
+      entryFee: room.entryFee,
+      status: room.status,
+      playerCount: room.players.length,
+      maxPlayers: room.maxPlayers ?? 2,
+    });
+  });
+
   app.get('/api/cricket/live', (_req, res) => {
     res.json({
       match: gameEngine.cricketLive,
@@ -666,7 +683,16 @@ async function startServer() {
           const mode = payload.mode === 'practice' ? 'practice' : 'multiplayer';
           const isPrivate = Boolean(payload.isPrivate);
           const maxPlayers = typeof payload.maxPlayers === 'number' ? payload.maxPlayers : undefined;
-          const room = gameEngine.createRoom(gameId, meta.uid, meta.displayName, mode, isPrivate, maxPlayers);
+          const entryFeeOverride = payload.isFree === true ? 0 : undefined;
+          const room = gameEngine.createRoom(
+            gameId,
+            meta.uid,
+            meta.displayName,
+            mode,
+            isPrivate,
+            maxPlayers,
+            entryFeeOverride
+          );
           meta.roomCode = room.roomCode;
           broadcastToRoom(room.roomCode, { type: 'room:state', payload: room });
           return;
@@ -683,12 +709,24 @@ async function startServer() {
 
         if (msg.type === 'room:join') {
           const code = String(payload.roomCode || '');
-          const result = gameEngine.joinRoom(code, meta.uid, meta.displayName);
+          const expectedGameId = typeof payload.expectedGameId === 'string' ? (payload.expectedGameId as GameId) : undefined;
+          const result = gameEngine.joinRoom(code, meta.uid, meta.displayName, expectedGameId);
           if (result.error || !result.room) {
             ws.send(JSON.stringify({ type: 'error', payload: { message: result.error || 'Cannot join room.' } }));
             return;
           }
           meta.roomCode = result.room.roomCode;
+          broadcastToRoom(result.room.roomCode, { type: 'room:state', payload: result.room });
+          return;
+        }
+
+        if (msg.type === 'room:start_early') {
+          const code = String(payload.roomCode || meta.roomCode || '');
+          const result = gameEngine.startRoomEarly(code, meta.uid);
+          if (result.error || !result.room) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: result.error || 'Cannot start room.' } }));
+            return;
+          }
           broadcastToRoom(result.room.roomCode, { type: 'room:state', payload: result.room });
           return;
         }

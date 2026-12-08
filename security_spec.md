@@ -11,6 +11,7 @@
 8. **Temporal & Path Integrity**: All IDs match `^[a-zA-Z0-9_\-]+$` (`<= 128` chars) and timestamps match `request.time`.
 9. **Support Ticket Privacy & Moderation**: `/supportTickets/{ticketId}` is readable only by the ticket creator (`userId == request.auth.uid`) or verified admins (`isAdmin()`). Players cannot forge `adminReply` or reopen resolved tickets; only admins can post replies or change status to `in_progress`.
 10. **Immutable Shared Pool Bets**: `/livePoolBets/{betId}` contains zero PII, requires `userId == request.auth.uid` on create with bounded `stake` (`10..5000`) and valid `gameId`/`pick` enums, and forbids updates/deletes (`allow update, delete: if false`).
+11. **Bounded Room-Code Ludo Sync**: `/ludoRooms/{roomCode}` bounds `playerUids` (`size() <= 4`), validates `hostUid == request.auth.uid` on create, allows signed-in users to join only when `status == 'waiting'` and `playerUids.size() < maxPlayers`, allows only seated players to mutate turns/state while `status != 'completed'`, and forbids deletion.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Role Escalation on Signup**: `POST /users/{uid}` with `{"role": "super_admin", "status": "active", ...}` -> `PERMISSION_DENIED`.
@@ -27,4 +28,5 @@
 12. **Fake System Notification**: Non-admin creates `/notifications/{id}` with `targetUid: 'ALL'` -> `PERMISSION_DENIED`.
 13. **Support Ticket Spoof / Cross-User Read**: User A attempts `CREATE /supportTickets/{id}` with `userId: userB` or `adminReply: "Refunded"`, or `LIST /supportTickets` without `userId == request.auth.uid` -> `PERMISSION_DENIED`.
 14. **Forged Pool Bet Identity / Stake**: User A attempts `CREATE /livePoolBets/{id}` with `userId: userB`, `stake: 999999`, or `UPDATE /livePoolBets/{id}` -> `PERMISSION_DENIED`.
+15. **Unauthorized Ludo Room State Hijack**: Non-seated user attempts `UPDATE /ludoRooms/{roomCode}` on an `'active'` or `'completed'` match, or overwrites `hostUid` -> `PERMISSION_DENIED`.
 

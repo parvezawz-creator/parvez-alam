@@ -256,7 +256,7 @@ function createFreshLocalState(playerCount: LudoPlayerCount): LudoLocalState {
 }
 
 export function LudoGame({ entryFee }: { entryFee: number }) {
-  const { user, activeRoom, sendWs, apiFetch, applyServerReceipt, showToast } = usePlatform();
+  const { user, activeRoom, wsConnected, sendLudoAction, apiFetch, applyServerReceipt, showToast } = usePlatform();
 
   const isOnline = Boolean(activeRoom && activeRoom.gameId === 'ludo');
 
@@ -317,7 +317,10 @@ export function LudoGame({ entryFee }: { entryFee: number }) {
           ? activeRoom.players.find((p) => p.uid === activeRoom.winnerUid)?.seat ?? null
           : null,
         lastEvent: gs.lastEvent || 'Online match live.',
-        playerCount: Math.max(activeRoom.players.length, activeRoom.maxPlayers ?? 2),
+        playerCount:
+          activeRoom.status === 'active'
+            ? Math.max(2, activeRoom.players.length)
+            : Math.max(activeRoom.players.length, activeRoom.maxPlayers ?? 2),
         joinedCount: activeRoom.players.length,
         mySeat,
       };
@@ -643,7 +646,7 @@ export function LudoGame({ entryFee }: { entryFee: number }) {
         setDiceRolling(false);
         rollTimeoutRef.current = null;
       }, 900);
-      sendWs('ludo:action', { roomCode: activeRoom.roomCode, action: 'roll' });
+      void sendLudoAction(activeRoom.roomCode, 'roll');
       return;
     }
 
@@ -702,7 +705,7 @@ export function LudoGame({ entryFee }: { entryFee: number }) {
     if (!legalTokens.includes(tokenIdx) || viewState.lastDice === null) return;
 
     if (isOnline && activeRoom) {
-      sendWs('ludo:action', { roomCode: activeRoom.roomCode, action: 'move', tokenIndex: tokenIdx });
+      void sendLudoAction(activeRoom.roomCode, 'move', tokenIdx);
       return;
     }
     setLocal((prev) => executeLocalMove(seat, tokenIdx, prev.lastDice!, prev));
@@ -961,7 +964,13 @@ export function LudoGame({ entryFee }: { entryFee: number }) {
                 Royal Ludo · {viewState.playerCount} Players
               </h3>
               <span className="font-mono text-xs text-sky-400">
-                {isOnline ? 'WebSocket Live' : playStyle === 'pass_and_play' ? 'Pass & Play' : 'vs AI Bots'}
+                {isOnline
+                  ? wsConnected
+                    ? 'WebSocket Live'
+                    : 'Room Code Live'
+                  : playStyle === 'pass_and_play'
+                    ? 'Pass & Play'
+                    : 'vs AI Bots'}
               </span>
             </div>
             <p className="mt-2 text-sm text-slate-300">{viewState.lastEvent}</p>

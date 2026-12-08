@@ -497,7 +497,7 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     expect(tickA.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
     expect(tickB.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
 
-    // 3. Standalone higher-bet-wins slot (~20%) lets the highest pooled option win for everyone
+    // 3. Standalone higher-bet-wins slot (45%) lets the highest pooled option win for everyone
     const highMgr = new StandaloneRoundManager(highSlot * PREDICTION_ROUND_DURATION_MS + 3000);
     highMgr.syncFirestorePoolBets([
       {
@@ -521,6 +521,63 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     ]);
     const settledHigh = highMgr.tick((highSlot + 1) * PREDICTION_ROUND_DURATION_MS + 500);
     expect(settledHigh.colourRound.lastSettled?.colour).toBe('emerald');
+  });
+
+  it('Enforces 55% lower-bet / 45% higher-bet split across server & standalone rounds', () => {
+    let serverHighCount = 0;
+    let serverLowCount = 0;
+
+    for (let i = 0; i < 20; i++) {
+      gameEngine.colourRound.secondsLeft = 12;
+      gameEngine.colourRound.phase = 'open';
+      gameEngine.placePredictionBet('pool_high', 'colour_game', 'emerald', 800);
+      gameEngine.placePredictionBet('pool_low_1', 'colour_game', 'crimson', 100);
+      gameEngine.placePredictionBet('pool_low_2', 'colour_game', 'violet', 100);
+      gameEngine.settleRound('colour_game', 'auto');
+      const winner = gameEngine.colourRound.lastSettled?.colour;
+      if (winner === 'emerald') serverHighCount++;
+      else if (winner === 'crimson') serverLowCount++;
+    }
+
+    expect(serverHighCount).toBe(9);
+    expect(serverLowCount).toBe(11);
+
+    let standaloneHighCount = 0;
+    for (let slot = 46000000; slot < 46001000; slot++) {
+      if (isStandaloneHigherWinSlot('colour_game', slot)) standaloneHighCount++;
+    }
+    expect(standaloneHighCount).toBeGreaterThanOrEqual(390);
+    expect(standaloneHighCount).toBeLessThanOrEqual(510);
+  });
+
+  it('Supports Free Ludo Rooms, expectedGameId validation, and host startRoomEarly with 2+ players', () => {
+    const freeLudo = gameEngine.createRoom('ludo', 'host_f1', 'Host Free', 'multiplayer', true, 4, 0);
+    expect(freeLudo.entryFee).toBe(0);
+    expect(freeLudo.potCoins).toBe(0);
+    expect(freeLudo.maxPlayers).toBe(4);
+
+    // Reject joining a Ludo room from Chess
+    const wrongGame = gameEngine.joinRoom(freeLudo.roomCode, 'guest_1', 'Guest 1', 'chess');
+    expect(wrongGame.error).toContain('ludo');
+
+    // Reject startRoomEarly with only 1 player
+    const tooEarly = gameEngine.startRoomEarly(freeLudo.roomCode, 'host_f1');
+    expect(tooEarly.error).toContain('2 players');
+
+    // Second player joins Ludo room
+    const joined = gameEngine.joinRoom(freeLudo.roomCode, 'guest_1', 'Guest 1', 'ludo');
+    expect(joined.error).toBeUndefined();
+    expect(joined.room?.status).toBe('waiting');
+
+    // Non-host cannot start early
+    const nonHostStart = gameEngine.startRoomEarly(freeLudo.roomCode, 'guest_1');
+    expect(nonHostStart.error).toContain('host');
+
+    // Host starts 4P room early with 2 players active
+    const hostStart = gameEngine.startRoomEarly(freeLudo.roomCode, 'host_f1');
+    expect(hostStart.error).toBeUndefined();
+    expect(hostStart.room?.status).toBe('active');
+    expect(hostStart.room?.players).toHaveLength(2);
   });
 });
 
