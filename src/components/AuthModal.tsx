@@ -12,7 +12,7 @@ const COUNTRY_CODES = [
   { code: '+92', label: '+92 (PK)' },
 ];
 
-const RECAPTCHA_CONTAINER_ID = 'malamal-recaptcha-container';
+const RECAPTCHA_CONTAINER_ID = 'dhoom-recaptcha-container';
 
 type EmailMode = 'signin' | 'signup' | 'reset';
 
@@ -238,17 +238,17 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
       role="dialog"
       aria-modal="true"
       aria-labelledby="auth-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#030614]/80 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#020a06]/80 p-4 backdrop-blur-sm"
       onClick={(e) => {
         if (e.target === e.currentTarget && !busy) closeAuthModal();
       }}
     >
-      <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-slate-700/80 bg-[#0d142f] shadow-2xl">
+      <div className="relative max-h-[92vh] w-full max-w-md overflow-y-auto rounded-2xl border border-emerald-800/70 bg-[#091c13] shadow-2xl">
         {/* Header */}
-        <div className="flex items-start justify-between border-b border-slate-800 px-6 py-4">
+        <div className="flex items-start justify-between border-b border-emerald-900/60 px-6 py-4">
           <div>
-            <p className="font-mono text-[11px] font-semibold text-sky-400">
-              {activeTab === 'admin' ? 'MALAMAL 365 ADMIN ACCESS' : 'MALAMAL 365 PLAYER ACCOUNT'}
+            <p className="font-mono text-[11px] font-semibold text-emerald-400">
+              {activeTab === 'admin' ? 'DHOOM ADMIN ACCESS' : 'DHOOM PLAYER ACCOUNT'}
             </p>
             <h2 id="auth-modal-title" className="mt-0.5 font-display text-xl font-bold text-white">
               {activeTab === 'admin'
@@ -263,21 +263,21 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
             onClick={closeAuthModal}
             disabled={busy}
             aria-label="Close sign-in modal"
-            className="rounded-lg border border-slate-800 bg-[#070b1e] p-1.5 text-slate-400 hover:text-white disabled:opacity-50"
+            className="rounded-lg border border-emerald-900/60 bg-[#05120c] p-1.5 text-slate-400 hover:text-white disabled:opacity-50"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Auth Method Tabs */}
-        <div className="grid grid-cols-4 gap-1 border-b border-slate-800 bg-[#080d22] p-2">
+        <div className="grid grid-cols-4 gap-1 border-b border-emerald-900/60 bg-[#06150e] p-2">
           <button
             type="button"
             onClick={() => switchTab('google')}
             className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
               activeTab === 'google'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
             }`}
           >
             <UserCheck className="h-3.5 w-3.5 shrink-0" />
@@ -288,8 +288,8 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
             onClick={() => switchTab('phone')}
             className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
               activeTab === 'phone'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
             }`}
           >
             <Phone className="h-3.5 w-3.5 shrink-0" />
@@ -300,8 +300,8 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
             onClick={() => switchTab('email')}
             className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
               activeTab === 'email'
-                ? 'bg-sky-500 text-slate-950'
-                : 'text-slate-300 hover:bg-slate-800/60 hover:text-white'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
             }`}
           >
             <Mail className="h-3.5 w-3.5 shrink-0" />
@@ -344,7 +344,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       }
                       target="_blank"
                       rel="noopener noreferrer"
-                      className="text-[11px] font-semibold text-sky-300 underline hover:text-sky-200"
+                      className="text-[11px] font-semibold text-emerald-300 underline hover:text-emerald-200"
                     >
                       Open Firebase Settings →
                     </a>
@@ -380,7 +380,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       value={phoneName}
                       onChange={(e) => setPhoneName(e.target.value)}
                       placeholder="e.g., Rahul_365"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                     />
                   </div>
 
@@ -393,7 +393,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                         aria-label="Country code"
                         value={countryCode}
                         onChange={(e) => setCountryCode(e.target.value)}
-                        className="rounded-lg border border-slate-700 bg-[#070b1e] px-2.5 py-2 font-mono text-xs text-slate-100 focus:border-sky-400 focus:outline-none"
+                        className="rounded-lg border border-emerald-800/60 bg-[#05120c] px-2.5 py-2 font-mono text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
                       >
                         {COUNTRY_CODES.map((c) => (
                           <option key={c.code} value={c.code}>
@@ -410,7 +410,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                         value={phoneInput}
                         onChange={(e) => setPhoneInput(e.target.value)}
                         placeholder="9876543210"
-                        className="w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                        className="w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 font-mono text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                       />
                     </div>
                     <p className="mt-1 text-[11px] text-slate-400">
@@ -421,7 +421,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                   <button
                     type="submit"
                     disabled={busy}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-sky-400 disabled:opacity-50"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
                   >
                     <Smartphone className="h-3.5 w-3.5" />
                     {busy ? 'Sending OTP...' : 'Send Verification OTP'}
@@ -429,13 +429,13 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                 </form>
               ) : (
                 <form onSubmit={handleVerifyOtp} className="space-y-3.5">
-                  <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#080d22] px-3 py-2 text-xs">
+                  <div className="flex items-center justify-between rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 text-xs">
                     <span className="font-mono text-slate-200">{otpSentTo}</span>
                     <button
                       type="button"
                       onClick={handleChangePhone}
                       disabled={busy}
-                      className="text-[11px] font-semibold text-sky-400 hover:text-sky-300"
+                      className="text-[11px] font-semibold text-emerald-400 hover:text-emerald-300"
                     >
                       Change Number
                     </button>
@@ -455,7 +455,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       value={otpCode}
                       onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                       placeholder="123456"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2.5 text-center font-mono text-base font-bold tracking-[0.35em] text-amber-300 placeholder:tracking-normal placeholder:text-slate-600 focus:border-sky-400 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2.5 text-center font-mono text-base font-bold tracking-[0.35em] text-amber-300 placeholder:tracking-normal placeholder:text-slate-600 focus:border-emerald-400 focus:outline-none"
                     />
                   </div>
 
@@ -474,7 +474,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       type="button"
                       disabled={busy || resendCooldown > 0}
                       onClick={() => void handleSendOtp()}
-                      className="inline-flex items-center gap-1 font-semibold text-sky-400 hover:text-sky-300 disabled:text-slate-500"
+                      className="inline-flex items-center gap-1 font-semibold text-emerald-400 hover:text-emerald-300 disabled:text-slate-500"
                     >
                       <RefreshCw className="h-3 w-3" />
                       {resendCooldown > 0 ? `Resend in ${resendCooldown}s` : 'Resend OTP'}
@@ -484,7 +484,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                     type="button"
                     disabled={busy}
                     onClick={() => void handleGoogleLogin(false)}
-                    className="w-full rounded-lg border border-slate-700 bg-[#080d22] px-3 py-2 text-[11px] font-semibold text-amber-300 hover:border-amber-400"
+                    className="w-full rounded-lg border border-emerald-800/60 bg-[#06150e] px-3 py-2 text-[11px] font-semibold text-amber-300 hover:border-amber-400"
                   >
                     SMS not arriving? Log In with Google instead
                   </button>
@@ -497,7 +497,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
           {/* TAB 2: EMAIL SIGN-IN / REGISTER / RESET */}
           {activeTab === 'email' && (
             <div className="space-y-4">
-              <div className="grid grid-cols-3 gap-1 rounded-lg border border-slate-800 bg-[#080d22] p-1 text-[11px] font-semibold">
+              <div className="grid grid-cols-3 gap-1 rounded-lg border border-emerald-900/60 bg-[#06150e] p-1 text-[11px] font-semibold">
                 <button
                   type="button"
                   onClick={() => {
@@ -552,7 +552,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       value={emailName}
                       onChange={(e) => setEmailName(e.target.value)}
                       placeholder="e.g., Champion_07"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                     />
                   </div>
                 )}
@@ -569,7 +569,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     placeholder="player@example.com"
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                    className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                   />
                 </div>
 
@@ -587,7 +587,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
                       placeholder="Minimum 6 characters"
-                      className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-sky-400 focus:outline-none"
+                      className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
                     />
                   </div>
                 )}
@@ -595,7 +595,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                 <button
                   type="submit"
                   disabled={busy}
-                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-sky-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-sky-400 disabled:opacity-50"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
                 >
                   <KeyRound className="h-3.5 w-3.5" />
                   {busy
@@ -613,7 +613,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
           {/* TAB 3: GOOGLE SIGN-IN */}
           {activeTab === 'google' && (
             <div className="space-y-4 text-center">
-              <div className="rounded-xl border border-slate-800 bg-[#080d22] p-4">
+              <div className="rounded-xl border border-emerald-900/60 bg-[#06150e] p-4">
                 <UserCheck className="mx-auto h-7 w-7 text-amber-300" />
                 <p className="mt-2 text-xs font-semibold text-white">One-Tap Google Account Login</p>
                 <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
@@ -659,7 +659,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                     <button
                       type="button"
                       onClick={logoutAdmin}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-[#080d22] px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-800/60 bg-[#06150e] px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
                     >
                       <LogOut className="h-3.5 w-3.5" />
                       Lock Admin Session
@@ -681,7 +681,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                         value={adminEmail}
                         onChange={(e) => setAdminEmail(e.target.value)}
                         placeholder="parvezawz@gmail.com"
-                        className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                        className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                       />
                     </div>
 
@@ -698,7 +698,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                         value={adminPassword}
                         onChange={(e) => setAdminPassword(e.target.value)}
                         placeholder="Minimum 8 characters"
-                        className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                        className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                       />
                     </div>
 
@@ -716,7 +716,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                           value={adminConfirmPassword}
                           onChange={(e) => setAdminConfirmPassword(e.target.value)}
                           placeholder="Re-enter password"
-                          className="mt-1 w-full rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                          className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                         />
                       </div>
                     )}
@@ -735,12 +735,12 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                     </button>
                   </form>
 
-                  <div className="border-t border-slate-800 pt-3">
+                  <div className="border-t border-emerald-900/60 pt-3">
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleGoogleLogin(true)}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-[#080d22] px-4 py-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400 hover:text-white disabled:opacity-50"
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-800/60 bg-[#06150e] px-4 py-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400 hover:text-white disabled:opacity-50"
                     >
                       <ShieldCheck className="h-4 w-4 text-amber-400" />
                       Sign In with Google Super Admin
@@ -751,7 +751,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
             </div>
           )}
 
-          <p className="border-t border-slate-800 pt-3 text-center text-[11px] text-slate-400">
+          <p className="border-t border-emerald-900/60 pt-3 text-center text-[11px] text-slate-400">
             {activeTab === 'admin'
               ? 'Protected by server-side scrypt verification & HMAC admin session tokens.'
               : 'New accounts start with 0 virtual coins. Play Free Practice mode anytime.'}

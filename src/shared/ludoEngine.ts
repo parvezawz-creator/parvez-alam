@@ -1,108 +1,285 @@
-export const LUDO_SAFE_INDICES = new Set([0, 8, 13, 21, 26, 34, 39, 47]);
+export type LudoColor = 'red' | 'green' | 'yellow' | 'blue';
 
 export interface LudoState {
-  tokens: Record<number, number[]>; // seat -> 4 token progress (-1 yard, 0..51 track, 52..56 home stretch, 57 finished)
-  lastDice: number | null;
-  mustRoll: boolean;
+  playerColors: LudoColor[];
+  tokens: Record<LudoColor, [number, number, number, number]>; // -1 yard, 0..50 track, 51..55 home col, 56 home
+  turnSeat: number;
+  diceValue: number | null;
+  phase: 'await_roll' | 'await_move' | 'finished';
+  movableTokens: number[];
   consecutiveSixes: number;
+  winnerSeat: number | null;
+  rollCount: number;
   lastEvent: string;
 }
 
-export function createInitialLudoState(): LudoState {
+export const LUDO_START_OFFSETS: Record<LudoColor, number> = {
+  red: 0,
+  green: 13,
+  yellow: 26,
+  blue: 39,
+};
+
+export const LUDO_SAFE_GLOBAL_INDICES = new Set<number>([0, 8, 13, 21, 26, 34, 39, 47]);
+
+export const LUDO_OUTER_TRACK: ReadonlyArray<readonly [number, number]> = [
+  [6, 1], [6, 2], [6, 3], [6, 4], [6, 5],
+  [5, 6], [4, 6], [3, 6], [2, 6], [1, 6], [0, 6],
+  [0, 7], [0, 8],
+  [1, 8], [2, 8], [3, 8], [4, 8], [5, 8],
+  [6, 9], [6, 10], [6, 11], [6, 12], [6, 13], [6, 14],
+  [7, 14], [8, 14],
+  [8, 13], [8, 12], [8, 11], [8, 10], [8, 9],
+  [9, 8], [10, 8], [11, 8], [12, 8], [13, 8], [14, 8],
+  [14, 7], [14, 6],
+  [13, 6], [12, 6], [11, 6], [10, 6], [9, 6],
+  [8, 5], [8, 4], [8, 3], [8, 2], [8, 1], [8, 0],
+  [7, 0], [6, 0],
+];
+
+const HOME_COLUMNS: Record<LudoColor, ReadonlyArray<readonly [number, number]>> = {
+  red: [[7, 1], [7, 2], [7, 3], [7, 4], [7, 5]],
+  green: [[1, 7], [2, 7], [3, 7], [4, 7], [5, 7]],
+  yellow: [[7, 13], [7, 12], [7, 11], [7, 10], [7, 9]],
+  blue: [[13, 7], [12, 7], [11, 7], [10, 7], [9, 7]],
+};
+
+const HOME_CENTER_POS: Record<LudoColor, readonly [number, number]> = {
+  red: [7, 6.25],
+  green: [6.25, 7],
+  yellow: [7, 7.75],
+  blue: [7.75, 7],
+};
+
+const YARD_SPOTS: Record<LudoColor, ReadonlyArray<readonly [number, number]>> = {
+  red: [[1.8, 1.8], [1.8, 3.2], [3.2, 1.8], [3.2, 3.2]],
+  green: [[1.8, 10.8], [1.8, 12.2], [3.2, 10.8], [3.2, 12.2]],
+  yellow: [[10.8, 10.8], [10.8, 12.2], [12.2, 10.8], [12.2, 12.2]],
+  blue: [[10.8, 1.8], [10.8, 3.2], [12.2, 1.8], [12.2, 3.2]],
+};
+
+export function getLudoColorsForCount(playerCount: number): LudoColor[] {
+  if (playerCount <= 2) return ['red', 'yellow'];
+  if (playerCount === 3) return ['red', 'green', 'yellow'];
+  return ['red', 'green', 'yellow', 'blue'];
+}
+
+export function createInitialLudoState(playerCount = 2): LudoState {
+  const playerColors = getLudoColorsForCount(playerCount);
   return {
+    playerColors,
     tokens: {
-      0: [-1, -1, -1, -1],
-      1: [-1, -1, -1, -1],
-      2: [-1, -1, -1, -1],
-      3: [-1, -1, -1, -1],
+      red: [-1, -1, -1, -1],
+      green: [-1, -1, -1, -1],
+      yellow: [-1, -1, -1, -1],
+      blue: [-1, -1, -1, -1],
     },
-    lastDice: null,
-    mustRoll: true,
+    turnSeat: 0,
+    diceValue: null,
+    phase: 'await_roll',
+    movableTokens: [],
     consecutiveSixes: 0,
-    lastEvent: 'Match started. Seat 1 rolls first.',
+    winnerSeat: null,
+    rollCount: 0,
+    lastEvent: `${playerColors[0].toUpperCase()} rolls first! Roll a 6 to release a token.`,
   };
 }
 
-export function ludoGlobalTile(seat: number, progress: number): number | null {
-  if (progress < 0 || progress >= 52) return null;
-  const startOffsets = [0, 13, 26, 39];
-  return (startOffsets[seat % 4] + progress) % 52;
+export function getTokenBoardCoord(color: LudoColor, progress: number, tokenIdx: number): [number, number] {
+  if (progress < 0) {
+    const pt = YARD_SPOTS[color][tokenIdx] ?? YARD_SPOTS[color][0];
+    return [pt[0], pt[1]];
+  }
+  if (progress <= 50) {
+    const globalIdx = (LUDO_START_OFFSETS[color] + progress) % 52;
+    const pt = LUDO_OUTER_TRACK[globalIdx];
+    return [pt[0], pt[1]];
+  }
+  if (progress <= 55) {
+    const pt = HOME_COLUMNS[color][progress - 51];
+    return [pt[0], pt[1]];
+  }
+  const pt = HOME_CENTER_POS[color];
+  return [pt[0], pt[1]];
 }
 
-export function getLegalLudoTokens(state: LudoState, seat: number, dice: number): number[] {
-  const list = state.tokens[seat] || [-1, -1, -1, -1];
-  const legal: number[] = [];
+export function getGlobalTrackIndex(color: LudoColor, progress: number): number | null {
+  if (progress < 0 || progress > 50) return null;
+  return (LUDO_START_OFFSETS[color] + progress) % 52;
+}
+
+export function getMovableLudoTokens(tokens: readonly number[], dice: number): number[] {
+  const movable: number[] = [];
   for (let i = 0; i < 4; i++) {
-    const pos = list[i];
-    if (pos === -1 && dice === 6) {
-      legal.push(i);
-    } else if (pos >= 0 && pos + dice <= 57) {
-      legal.push(i);
+    const prog = tokens[i];
+    if (prog === -1) {
+      if (dice === 6) movable.push(i);
+    } else if (prog < 56 && prog + dice <= 56) {
+      movable.push(i);
     }
   }
-  return legal;
+  return movable;
 }
 
-export function applyLudoMove(
+function advanceTurnSeat(state: LudoState): number {
+  return (state.turnSeat + 1) % state.playerColors.length;
+}
+
+export function rollLudoDice(
   state: LudoState,
   seat: number,
-  tokenIndex: number,
-  playerCount: number
-): { nextState: LudoState; nextTurnSeat: number; winnerSeat: number | null; error?: string } {
-  if (state.mustRoll || state.lastDice === null) {
-    return { nextState: state, nextTurnSeat: seat, winnerSeat: null, error: 'Roll dice before moving a token.' };
+  playerCount: number,
+  rngInt: (min: number, max: number) => number
+): { ok: boolean; state?: LudoState; error?: string } {
+  if (state.phase === 'finished') {
+    return { ok: false, error: 'Ludo match already finished.' };
   }
-  const dice = state.lastDice;
-  const legal = getLegalLudoTokens(state, seat, dice);
-  if (!legal.includes(tokenIndex)) {
-    return { nextState: state, nextTurnSeat: seat, winnerSeat: null, error: 'Illegal token selection for current roll.' };
+  const activeColors =
+    state.playerColors.length === playerCount ? state.playerColors : getLudoColorsForCount(playerCount);
+  if (seat !== state.turnSeat) {
+    return { ok: false, error: 'Wait for your turn to roll the dice.' };
+  }
+  if (state.phase !== 'await_roll') {
+    return { ok: false, error: 'Select a highlighted token to move first.' };
   }
 
-  const nextTokens: Record<number, number[]> = {
-    0: [...(state.tokens[0] || [-1, -1, -1, -1])],
-    1: [...(state.tokens[1] || [-1, -1, -1, -1])],
-    2: [...(state.tokens[2] || [-1, -1, -1, -1])],
-    3: [...(state.tokens[3] || [-1, -1, -1, -1])],
+  const color = activeColors[seat];
+  const dice = rngInt(1, 7);
+  const nextSixes = dice === 6 ? state.consecutiveSixes + 1 : 0;
+
+  if (nextSixes >= 3) {
+    const nextSeat = (seat + 1) % activeColors.length;
+    return {
+      ok: true,
+      state: {
+        ...state,
+        playerColors: activeColors,
+        diceValue: dice,
+        consecutiveSixes: 0,
+        movableTokens: [],
+        phase: 'await_roll',
+        turnSeat: nextSeat,
+        rollCount: state.rollCount + 1,
+        lastEvent: `${color.toUpperCase()} rolled three 6s in a row — Turn forfeited! ${activeColors[nextSeat].toUpperCase()}'s turn.`,
+      },
+    };
+  }
+
+  const movable = getMovableLudoTokens(state.tokens[color], dice);
+  if (movable.length === 0) {
+    const nextSeat = (seat + 1) % activeColors.length;
+    return {
+      ok: true,
+      state: {
+        ...state,
+        playerColors: activeColors,
+        diceValue: dice,
+        consecutiveSixes: 0,
+        movableTokens: [],
+        phase: 'await_roll',
+        turnSeat: nextSeat,
+        rollCount: state.rollCount + 1,
+        lastEvent: `${color.toUpperCase()} rolled ${dice} with no valid moves. ${activeColors[nextSeat].toUpperCase()}'s turn.`,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    state: {
+      ...state,
+      playerColors: activeColors,
+      diceValue: dice,
+      consecutiveSixes: nextSixes,
+      movableTokens: movable,
+      phase: 'await_move',
+      rollCount: state.rollCount + 1,
+      lastEvent: `${color.toUpperCase()} rolled ${dice}! Tap a glowing token to move.`,
+    },
   };
+}
 
-  const currentPos = nextTokens[seat][tokenIndex];
-  const newPos = currentPos === -1 ? 0 : currentPos + dice;
-  nextTokens[seat][tokenIndex] = newPos;
+export function moveLudoToken(
+  state: LudoState,
+  seat: number,
+  tokenIndex: number
+): { ok: boolean; state?: LudoState; error?: string } {
+  if (state.phase === 'finished') {
+    return { ok: false, error: 'Match already completed.' };
+  }
+  if (seat !== state.turnSeat) {
+    return { ok: false, error: 'Not your turn.' };
+  }
+  if (state.phase !== 'await_move' || state.diceValue === null) {
+    return { ok: false, error: 'Roll the dice before moving a token.' };
+  }
+  if (!state.movableTokens.includes(tokenIndex)) {
+    return { ok: false, error: 'That token cannot make a legal move.' };
+  }
 
-  let captured = false;
-  const landedGlobal = ludoGlobalTile(seat, newPos);
-  if (landedGlobal !== null && !LUDO_SAFE_INDICES.has(landedGlobal)) {
-    for (let otherSeat = 0; otherSeat < playerCount; otherSeat++) {
-      if (otherSeat === seat) continue;
-      for (let j = 0; j < 4; j++) {
-        const oppPos = nextTokens[otherSeat][j];
-        const oppGlobal = ludoGlobalTile(otherSeat, oppPos);
+  const color = state.playerColors[seat];
+  const dice = state.diceValue;
+  const currentProg = state.tokens[color][tokenIndex];
+  const nextProg = currentProg === -1 ? 0 : currentProg + dice;
+
+  const nextTokens: LudoState['tokens'] = {
+    red: [...state.tokens.red] as [number, number, number, number],
+    green: [...state.tokens.green] as [number, number, number, number],
+    yellow: [...state.tokens.yellow] as [number, number, number, number],
+    blue: [...state.tokens.blue] as [number, number, number, number],
+  };
+  nextTokens[color][tokenIndex] = nextProg;
+
+  // Check capture on non-safe squares
+  let capturedInfo = '';
+  let capturedOpponent = false;
+  const landedGlobal = getGlobalTrackIndex(color, nextProg);
+  if (landedGlobal !== null && !LUDO_SAFE_GLOBAL_INDICES.has(landedGlobal)) {
+    for (const oppColor of state.playerColors) {
+      if (oppColor === color) continue;
+      for (let i = 0; i < 4; i++) {
+        const oppGlobal = getGlobalTrackIndex(oppColor, nextTokens[oppColor][i]);
         if (oppGlobal === landedGlobal) {
-          nextTokens[otherSeat][j] = -1;
-          captured = true;
+          nextTokens[oppColor][i] = -1;
+          capturedOpponent = true;
+          capturedInfo = ` & captured ${oppColor.toUpperCase()}!`;
         }
       }
     }
   }
 
-  const won = nextTokens[seat].every((p) => p === 57);
-  const bonusTurn = dice === 6 || captured || newPos === 57;
-  const nextTurnSeat = won ? seat : bonusTurn ? seat : (seat + 1) % playerCount;
+  const allHome = nextTokens[color].every((p) => p === 56);
+  if (allHome) {
+    return {
+      ok: true,
+      state: {
+        ...state,
+        tokens: nextTokens,
+        phase: 'finished',
+        movableTokens: [],
+        winnerSeat: seat,
+        lastEvent: `${color.toUpperCase()} brought all 4 tokens Home and WINS the pot!`,
+      },
+    };
+  }
 
-  const eventParts = [`Seat ${seat + 1} moved token #${tokenIndex + 1} (${dice})`];
-  if (captured) eventParts.push('captured an opponent!');
-  if (newPos === 57) eventParts.push('reached Home!');
-  if (won) eventParts.push(`Seat ${seat + 1} WINS!`);
+  const reachedHome = nextProg === 56;
+  const bonusTurn = dice === 6 || capturedOpponent || reachedHome;
+  const nextTurnSeat = bonusTurn ? seat : advanceTurnSeat(state);
+  const nextColor = state.playerColors[nextTurnSeat];
 
   return {
-    nextState: {
+    ok: true,
+    state: {
+      ...state,
       tokens: nextTokens,
-      lastDice: null,
-      mustRoll: !won,
-      consecutiveSixes: bonusTurn && dice === 6 ? state.consecutiveSixes : 0,
-      lastEvent: eventParts.join(' · '),
+      turnSeat: nextTurnSeat,
+      phase: 'await_roll',
+      movableTokens: [],
+      consecutiveSixes: bonusTurn ? state.consecutiveSixes : 0,
+      lastEvent: bonusTurn
+        ? `${color.toUpperCase()} moved${capturedInfo}${reachedHome ? ' Home!' : ''} — Bonus Roll!`
+        : `${color.toUpperCase()} moved (${dice}). ${nextColor.toUpperCase()}'s roll.`,
     },
-    nextTurnSeat,
-    winnerSeat: won ? seat : null,
   };
 }

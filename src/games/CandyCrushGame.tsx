@@ -390,14 +390,14 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
       />
 
       {!isOnline && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0d142f] px-4 py-3">
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-900/60 bg-[#091c13] px-4 py-3">
           <p className="text-xs font-semibold text-slate-300">2-Player Duel Mode</p>
-          <div className="flex items-center gap-1 rounded-lg bg-[#080d22] p-1">
+          <div className="flex items-center gap-1 rounded-lg bg-[#06150e] p-1">
             <button
               type="button"
               onClick={() => resetLocal('bots')}
               className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                localMode === 'bots' ? 'bg-sky-500 text-slate-950' : 'text-slate-400 hover:text-white'
+                localMode === 'bots' ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-white'
               }`}
             >
               vs AI Bot
@@ -417,9 +417,9 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,520px)_1fr]">
         {/* 8x8 Match-3 Candy Board */}
-        <div className="rounded-2xl border border-slate-800 bg-[#0d142f] p-3.5 shadow-xl">
+        <div className="rounded-2xl border border-emerald-900/60 bg-[#091c13] p-3.5 shadow-xl">
           <div
-            className="grid aspect-square w-full touch-none grid-cols-8 gap-1.5 rounded-xl border border-slate-700/70 bg-[#070b1e] p-2"
+            className="grid aspect-square w-full touch-none grid-cols-8 gap-1.5 rounded-xl border border-emerald-800/60 bg-[#05120c] p-2"
             onPointerUp={handlePointerUp}
           >
             {activeBoard.map((row, r) =>
@@ -453,11 +453,11 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
         </div>
 
         {/* 2-Player Scoreboard, Turns & Match Rules */}
-        <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+        <div className="flex flex-col justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
           <div className="space-y-4">
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-bold text-white">2-Player Candy Duel</h3>
-              <span className="font-mono text-xs text-sky-400">
+              <span className="font-mono text-xs text-emerald-400">
                 {isOnline ? 'WebSocket Live' : localMode === 'pass_and_play' ? 'Pass & Play' : 'vs Candy Bot'}
               </span>
             </div>
@@ -467,7 +467,7 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
             {/* Dual Player Cards */}
             <div className="grid grid-cols-2 gap-3">
               {[
-                { seat: 0, name: viewState.p1Name, accent: 'border-sky-400/70 bg-sky-500/10', labelCls: 'text-sky-300' },
+                { seat: 0, name: viewState.p1Name, accent: 'border-emerald-400/70 bg-emerald-500/10', labelCls: 'text-emerald-300' },
                 { seat: 1, name: viewState.p2Name, accent: 'border-rose-400/70 bg-rose-500/10', labelCls: 'text-rose-300' },
               ].map((p) => {
                 const isTurn = viewState.turnSeat === p.seat && viewState.winnerSeat === null;
@@ -475,7 +475,7 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
                   <div
                     key={p.seat}
                     className={`rounded-xl border p-3.5 transition-colors ${
-                      isTurn ? p.accent : 'border-slate-800 bg-[#080d22]'
+                      isTurn ? p.accent : 'border-emerald-900/60 bg-[#06150e]'
                     }`}
                   >
                     <div className="flex items-center justify-between text-xs font-semibold">
@@ -502,12 +502,12 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
               </div>
               <svg viewBox="0 0 100 4" preserveAspectRatio="none" className="mt-1.5 h-2.5 w-full overflow-hidden rounded-full">
                 <rect x={0} y={0} width={100} height={4} fill="rgba(244, 63, 94, 0.55)" />
-                <rect x={0} y={0} width={p1Share} height={4} fill="#38bdf8" />
+                <rect x={0} y={0} width={p1Share} height={4} fill="#10b981" />
               </svg>
             </div>
 
             {/* Rules Tip */}
-            <div className="rounded-xl border border-slate-800 bg-[#080d22] p-3.5 text-xs text-slate-300 space-y-1.5">
+            <div className="rounded-xl border border-emerald-900/60 bg-[#06150e] p-3.5 text-xs text-slate-300 space-y-1.5">
               <p className="inline-flex items-center gap-1.5 font-semibold text-amber-300">
                 <Sparkles className="h-3.5 w-3.5" /> Duel Rules
               </p>
@@ -516,7 +516,7 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
             </div>
           </div>
 
-          <div className="border-t border-slate-800 pt-4">
+          <div className="border-t border-emerald-900/60 pt-4">
             {viewState.winnerSeat !== null ? (
               <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 text-center">
                 <Trophy className="mx-auto h-7 w-7 text-amber-400" />
@@ -538,7 +538,7 @@ export function CandyCrushGame({ entryFee }: { entryFee: number }) {
                 <button
                   type="button"
                   onClick={() => resetLocal()}
-                  className="gpu-smooth inline-flex w-full items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                  className="gpu-smooth inline-flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-800/60 bg-slate-800 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                 >
                   <RotateCcw className="h-3.5 w-3.5" /> Restart 2-Player Duel
                 </button>

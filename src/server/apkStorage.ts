@@ -14,7 +14,7 @@ export interface ApkReleaseMeta {
 }
 
 const APK_DIR = path.resolve(process.cwd(), '.apk_storage');
-const APK_FILE_PATH = path.join(APK_DIR, 'malamal365-release.apk');
+const APK_FILE_PATH = path.join(APK_DIR, 'dhoom-release.apk');
 const META_FILE_PATH = path.join(APK_DIR, 'meta.json');
 const MAX_APK_BYTES = 80 * 1024 * 1024; // 80 MB
 
@@ -33,7 +33,7 @@ export function isValidApkZipBuffer(buffer: Buffer): boolean {
 }
 
 export function sanitizeApkFileName(rawName: string): string {
-  const base = path.basename(rawName || 'malamal365-release.apk').replace(/[^a-zA-Z0-9._-]/g, '_');
+  const base = path.basename(rawName || 'dhoom-release.apk').replace(/[^a-zA-Z0-9._-]/g, '_');
   if (!base.toLowerCase().endsWith('.apk')) {
     return `${base}.apk`;
   }

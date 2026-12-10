@@ -47,7 +47,7 @@ async function startServer() {
   app.get('/api/health', (_req, res) => {
     res.json({
       status: 'ok',
-      service: 'malamal-365-engine',
+      service: 'dhoom-engine',
       activeRooms: gameEngine.rooms.size,
       timestamp: new Date().toISOString(),
     });
@@ -70,7 +70,7 @@ async function startServer() {
       res.status(404).json({ error: 'No compiled Android APK has been uploaded yet.' });
       return;
     }
-    const safeDownloadName = `malamal365-v${apk.meta.version || '1.0.0'}.apk`;
+    const safeDownloadName = `dhoom-v${apk.meta.version || '1.0.0'}.apk`;
     res.setHeader('Content-Type', 'application/vnd.android.package-archive');
     res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadName}"`);
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -83,6 +83,11 @@ async function startServer() {
       numberRound: gameEngine.numberRound,
       andarBaharRound: gameEngine.andarBaharRound,
     });
+  });
+
+  app.get('/api/rooms/open/:gameId', (req, res) => {
+    const gameId = String(req.params.gameId || '') as GameId;
+    res.json({ rooms: gameEngine.listOpenRooms(gameId) });
   });
 
   app.get('/api/rooms/:roomCode', (req, res) => {
@@ -113,13 +118,13 @@ async function startServer() {
     res.json({
       openapi: '3.0.3',
       info: {
-        title: 'MALAMAL 365 Server-Authoritative Gaming API',
+        title: 'DHOOM Server-Authoritative Gaming API',
         version: '1.0.0',
         description: 'Virtual-coin entertainment ecosystem REST & WebSocket API specification.',
       },
       paths: {
         '/api/health': { get: { summary: 'Health check' } },
-        '/api/games': { get: { summary: 'List all 14 game modules' } },
+        '/api/games': { get: { summary: 'List all active game modules' } },
         '/api/rounds/bet': { post: { summary: 'Place virtual coin prediction on active Colour or Number round' } },
         '/api/cricket/poll': { post: { summary: 'Submit live Cricket over-ball prediction' } },
         '/api/quiz/start': { post: { summary: 'Start timed server-verified quiz session' } },
@@ -310,9 +315,9 @@ async function startServer() {
   app.get('/api/download/android-apk-kit', (_req, res) => {
     try {
       const flutterDir = path.resolve(__dirname, 'deliverables', 'flutter_app');
-      const zipBuffer = buildDirectoryZipBuffer(flutterDir, 'malamal365-android-apk-kit');
+      const zipBuffer = buildDirectoryZipBuffer(flutterDir, 'dhoom-android-apk-kit');
       res.setHeader('Content-Type', 'application/zip');
-      res.setHeader('Content-Disposition', 'attachment; filename="malamal365-android-apk-kit.zip"');
+      res.setHeader('Content-Disposition', 'attachment; filename="dhoom-android-apk-kit.zip"');
       res.send(zipBuffer);
     } catch (err) {
       res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to package Android APK kit.' });
@@ -412,8 +417,95 @@ async function startServer() {
       gameConfigs: gameEngine.gameConfigs,
       announcements: gameEngine.announcements,
       supportTickets: gameEngine.supportTickets,
+      upiSettings: gameEngine.upiSettings,
+      paymentRequests: gameEngine.paymentRequests,
       apkStatus: getApkStatus(),
     });
+  });
+
+  app.get('/api/wallet/upi-settings', (_req, res) => {
+    res.json({ settings: gameEngine.upiSettings });
+  });
+
+  app.get('/api/wallet/requests', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const requests = gameEngine.paymentRequests.filter((r) => r.userId === uid);
+    res.json({ requests });
+  });
+
+  app.post('/api/wallet/requests', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    if (!gameEngine.checkRateLimit(uid, 20, 10000)) {
+      res.status(429).json({ error: 'Rate limit exceeded. Please wait.' });
+      return;
+    }
+    const { id, type, amount, upiId, utrNumber, note, displayName } = req.body ?? {};
+    const result = gameEngine.createPaymentRequest({
+      id: typeof id === 'string' ? id : undefined,
+      userId: uid,
+      userDisplayName: typeof displayName === 'string' ? displayName : req.user?.name || 'Player',
+      userEmail: req.user?.email || `${uid}@dhoom.app`,
+      type,
+      amount: Number(amount),
+      upiId: typeof upiId === 'string' ? upiId : '',
+      utrNumber: typeof utrNumber === 'string' ? utrNumber : '',
+      note: typeof note === 'string' ? note : '',
+    });
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/upi-settings', async (req: AuthRequest, res) => {
+    const actor = await resolveAdminActor(req);
+    if (!actor) {
+      res.status(403).json({ error: 'Admin privileges required.' });
+      return;
+    }
+    const { upiId, upiName, minDeposit, minWithdrawal, depositNote, enabled } = req.body ?? {};
+    const result = gameEngine.updateUpiSettings(
+      {
+        upiId,
+        upiName,
+        minDeposit: minDeposit !== undefined ? Number(minDeposit) : undefined,
+        minWithdrawal: minWithdrawal !== undefined ? Number(minWithdrawal) : undefined,
+        depositNote,
+        enabled,
+      },
+      actor
+    );
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
+  });
+
+  app.post('/api/admin/payment-requests/process', async (req: AuthRequest, res) => {
+    const actor = await resolveAdminActor(req);
+    if (!actor) {
+      res.status(403).json({ error: 'Admin privileges required.' });
+      return;
+    }
+    const { requestId, action, utrNumber, adminNote } = req.body ?? {};
+    if (typeof requestId !== 'string' || (action !== 'approve' && action !== 'reject')) {
+      res.status(400).json({ error: 'requestId and action (approve/reject) are required.' });
+      return;
+    }
+    const result = gameEngine.processPaymentRequest({
+      requestId: requestId.trim(),
+      action,
+      utrNumber: typeof utrNumber === 'string' ? utrNumber : undefined,
+      adminNote: typeof adminNote === 'string' ? adminNote : '',
+      processedBy: actor,
+    });
+    if (!result.ok) {
+      res.status(400).json(result);
+      return;
+    }
+    res.json(result);
   });
 
   app.get('/api/support/my-tickets', requireAuth, (req: AuthRequest, res) => {
@@ -437,7 +529,7 @@ async function startServer() {
       id: typeof id === 'string' ? id : undefined,
       userId: uid,
       displayName: typeof displayName === 'string' ? displayName : req.user?.name || 'Player',
-      userEmail: req.user?.email || `${uid}@malamal365.app`,
+      userEmail: req.user?.email || `${uid}@dhoom.app`,
       category,
       priority,
       subject,
@@ -549,7 +641,7 @@ async function startServer() {
         res.status(400).json({ error: 'Send raw .apk binary payload with application/octet-stream.' });
         return;
       }
-      const fileName = String(req.headers['x-apk-filename'] || req.query.fileName || 'malamal365-release.apk');
+      const fileName = String(req.headers['x-apk-filename'] || req.query.fileName || 'dhoom-release.apk');
       const version = String(req.headers['x-apk-version'] || req.query.version || '1.0.0');
       const releaseNotes = String(req.headers['x-apk-notes'] || req.query.notes || 'Android APK Release');
 
@@ -683,7 +775,12 @@ async function startServer() {
           const mode = payload.mode === 'practice' ? 'practice' : 'multiplayer';
           const isPrivate = Boolean(payload.isPrivate);
           const maxPlayers = typeof payload.maxPlayers === 'number' ? payload.maxPlayers : undefined;
-          const entryFeeOverride = payload.isFree === true ? 0 : undefined;
+          const entryFeeOverride =
+            payload.isFree === true
+              ? 0
+              : typeof payload.entryFee === 'number'
+                ? payload.entryFee
+                : undefined;
           const room = gameEngine.createRoom(
             gameId,
             meta.uid,
@@ -701,7 +798,14 @@ async function startServer() {
         if (msg.type === 'room:matchmake') {
           const gameId = payload.gameId as GameId;
           const maxPlayers = typeof payload.maxPlayers === 'number' ? payload.maxPlayers : undefined;
-          const room = gameEngine.findOrCreateMatchmaking(gameId, meta.uid, meta.displayName, maxPlayers);
+          const entryFeeOverride = typeof payload.entryFee === 'number' ? payload.entryFee : undefined;
+          const room = gameEngine.findOrCreateMatchmaking(
+            gameId,
+            meta.uid,
+            meta.displayName,
+            maxPlayers,
+            entryFeeOverride
+          );
           meta.roomCode = room.roomCode;
           broadcastToRoom(room.roomCode, { type: 'room:state', payload: room });
           return;
@@ -731,13 +835,135 @@ async function startServer() {
           return;
         }
 
-        if (msg.type === 'ludo:action') {
+        if (msg.type === 'room:leave') {
+          const code = String(payload.roomCode || meta.roomCode || '');
+          const res = gameEngine.leaveWaitingRoom(code, meta.uid);
+          if (res.refunds && res.refunds.length > 0) {
+            for (const c of clients) {
+              if (c.roomCode === code && c.ws.readyState === WebSocket.OPEN) {
+                const mine = res.refunds.find((r) => r.uid === c.uid);
+                c.ws.send(
+                  JSON.stringify({
+                    type: 'room:state',
+                    payload: res.cancelled ? null : res.room ?? null,
+                    receipt: mine,
+                  })
+                );
+                if (res.cancelled || c.uid === meta.uid) {
+                  c.roomCode = null;
+                }
+              }
+            }
+          } else if (res.room) {
+            meta.roomCode = null;
+            broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room });
+          } else {
+            meta.roomCode = null;
+          }
+          return;
+        }
+
+        if (msg.type === 'chess:move') {
           const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const action = payload.action === 'move' ? 'move' : 'roll';
-          const tokenIndex = typeof payload.tokenIndex === 'number' ? payload.tokenIndex : undefined;
-          const res = gameEngine.handleLudoAction(roomCode, meta.uid, action, tokenIndex);
+          const from = payload.from as [number, number];
+          const to = payload.to as [number, number];
+          const promotion = typeof payload.promotion === 'string' ? payload.promotion : undefined;
+          if (!Array.isArray(from) || !Array.isArray(to) || from.length !== 2 || to.length !== 2) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid chess coordinates.' } }));
+            return;
+          }
+          const res = gameEngine.handleChessMove(
+            roomCode,
+            meta.uid,
+            [Number(from[0]), Number(from[1])],
+            [Number(to[0]), Number(to[1])],
+            promotion as 'q' | 'r' | 'b' | 'n' | undefined
+          );
           if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Ludo action rejected.' } }));
+            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Chess move rejected.' } }));
+            return;
+          }
+          broadcastToRoom(res.room.roomCode, {
+            type: 'room:state',
+            payload: res.room,
+            receipt: res.receipt,
+            receipts: res.receipts,
+          });
+          return;
+        }
+
+        if (msg.type === 'chess:resign') {
+          const roomCode = String(payload.roomCode || meta.roomCode || '');
+          const res = gameEngine.handleChessResign(roomCode, meta.uid);
+          if (res.error || !res.room) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Cannot resign.' } }));
+            return;
+          }
+          broadcastToRoom(res.room.roomCode, {
+            type: 'room:state',
+            payload: res.room,
+            receipt: res.receipt,
+          });
+          return;
+        }
+
+        if (msg.type === 'ludo:roll') {
+          const roomCode = String(payload.roomCode || meta.roomCode || '');
+          const res = gameEngine.handleLudoRoll(roomCode, meta.uid);
+          if (res.error || !res.room) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Cannot roll dice.' } }));
+            return;
+          }
+          broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room });
+          return;
+        }
+
+        if (msg.type === 'ludo:move') {
+          const roomCode = String(payload.roomCode || meta.roomCode || '');
+          const tokenIndex = Number(payload.tokenIndex);
+          const res = gameEngine.handleLudoMove(roomCode, meta.uid, tokenIndex);
+          if (res.error || !res.room) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Ludo move rejected.' } }));
+            return;
+          }
+          broadcastToRoom(res.room.roomCode, {
+            type: 'room:state',
+            payload: res.room,
+            receipt: res.receipt,
+          });
+          return;
+        }
+
+        if (msg.type === 'carrom:shoot') {
+          const roomCode = String(payload.roomCode || meta.roomCode || '');
+          const strikerX = Number(payload.strikerX);
+          const angle = Number(payload.angle);
+          const power = Number(payload.power);
+          const res = gameEngine.handleCarromShoot(roomCode, meta.uid, strikerX, angle, power);
+          if (res.error || !res.room) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Carrom shot rejected.' } }));
+            return;
+          }
+          broadcastToRoom(res.room.roomCode, {
+            type: 'room:state',
+            payload: res.room,
+            receipt: res.receipt,
+          });
+          return;
+        }
+
+        if (msg.type === 'pool:shoot') {
+          const roomCode = String(payload.roomCode || meta.roomCode || '');
+          const angle = Number(payload.angle);
+          const power = Number(payload.power);
+          const cuePosRaw = payload.cuePos as { x?: unknown; y?: unknown } | undefined;
+          const cuePos =
+            cuePosRaw && typeof cuePosRaw.x === 'number' && typeof cuePosRaw.y === 'number'
+              ? { x: cuePosRaw.x, y: cuePosRaw.y }
+              : undefined;
+          const res = gameEngine.handlePoolShoot(roomCode, meta.uid, angle, power, cuePos);
+          if (res.error || !res.room) {
+            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Pool shot rejected.' } }));
             return;
           }
           broadcastToRoom(res.room.roomCode, {
@@ -838,7 +1064,7 @@ async function startServer() {
   }
 
   server.listen(PORT, '0.0.0.0', () => {
-    console.log(`MALAMAL 365 server running on http://0.0.0.0:${PORT}`);
+    console.log(`DHOOM server running on http://0.0.0.0:${PORT}`);
   });
 }
 

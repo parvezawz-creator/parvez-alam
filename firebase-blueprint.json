@@ -66,7 +66,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "type": { "type": "string", "enum": ["welcome_bonus", "daily_reward", "game_entry", "game_win", "tournament_entry", "tournament_win", "admin_credit", "admin_debit", "refund"] },
+        "type": { "type": "string", "enum": ["welcome_bonus", "daily_reward", "game_entry", "game_win", "tournament_entry", "tournament_win", "admin_credit", "admin_debit", "refund", "deposit_credit", "withdrawal_hold"] },
         "bucket": { "type": "string", "enum": ["main", "bonus", "promo"] },
         "amount": { "type": "integer" },
         "balanceAfter": { "type": "integer" },
@@ -232,6 +232,45 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["roomCode", "hostUid", "status", "maxPlayers", "entryFee", "potCoins", "turnSeat", "winnerUid", "playerUids", "stateJson", "createdAt", "updatedAt"]
+    },
+    "UpiPaymentSettings": {
+      "title": "UpiPaymentSettings",
+      "description": "Admin-configured official UPI receiving account and limits for player deposits and withdrawals.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "upiId": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "upiName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "minDeposit": { "type": "integer" },
+        "minWithdrawal": { "type": "integer" },
+        "depositNote": { "type": "string", "maxLength": 300 },
+        "enabled": { "type": "boolean" },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "upiId", "upiName", "minDeposit", "minWithdrawal", "depositNote", "enabled", "updatedBy", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "Player UPI deposit proof (paid to Admin UPI) or withdrawal payout request (to player UPI).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userDisplayName": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "userEmail": { "type": "string", "format": "email", "maxLength": 254 },
+        "type": { "type": "string", "enum": ["deposit", "withdrawal"] },
+        "amount": { "type": "integer" },
+        "upiId": { "type": "string", "minLength": 5, "maxLength": 100 },
+        "utrNumber": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 240 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 240 },
+        "processedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "userDisplayName", "userEmail", "type", "amount", "upiId", "utrNumber", "note", "status", "adminNote", "processedBy", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -290,6 +329,14 @@
     "/ludoRooms/{roomCode}": {
       "schema": { "$ref": "#/entities/LudoRoom" },
       "description": "Shared non-PII Room Code Ludo multiplayer sessions for cross-user gameplay."
+    },
+    "/platformSettings/{settingId}": {
+      "schema": { "$ref": "#/entities/UpiPaymentSettings" },
+      "description": "Admin-managed platform settings including official receiving UPI configuration."
+    },
+    "/paymentRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Player UPI deposit and withdrawal requests verified and processed by Admin."
     }
   }
 }

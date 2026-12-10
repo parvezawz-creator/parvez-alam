@@ -1,407 +1,496 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Crown, Hand, Target, Users } from 'lucide-react';
 import { MultiplayerRoomBar } from '../components/MultiplayerRoomBar.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
-import { computeDelta60, prepareCanvas2d } from '../lib/frameLoop.ts';
 import { soundFx } from '../lib/sound.ts';
-import type { SignedReceipt } from '../shared/types.ts';
+import {
+  createInitialPoolState,
+  isValidCuePosition,
+  POOL_BALL_R,
+  POOL_HEAD_STRING_X,
+  POOL_POCKETS,
+  POOL_RAIL,
+  POOL_TABLE_H,
+  POOL_TABLE_W,
+  stepPoolBalls,
+  type PoolBall,
+  type PoolState,
+} from '../shared/poolEngine.ts';
 
-interface Ball {
-  num: number;
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  color: string;
-  pocketed: boolean;
-}
-
-const W = 560;
-const H = 310;
-const RAIL = 22;
-const R = 9;
-const POCKETS = [
-  { x: RAIL + 6, y: RAIL + 6 },
-  { x: W / 2, y: RAIL + 2 },
-  { x: W - RAIL - 6, y: RAIL + 6 },
-  { x: RAIL + 6, y: H - RAIL - 6 },
-  { x: W / 2, y: H - RAIL - 2 },
-  { x: W - RAIL - 6, y: H - RAIL - 6 },
-];
-
-const BALL_COLORS = [
-  '#f8fafc', '#eab308', '#2563eb', '#dc2626', '#7c3aed', '#f97316', '#16a34a', '#991b1b',
-  '#0f172a', '#eab308', '#2563eb', '#dc2626', '#7c3aed', '#f97316', '#16a34a', '#991b1b',
-];
-
-function rackBalls(): Ball[] {
-  const balls: Ball[] = [{ num: 0, x: 145, y: H / 2, vx: 0, vy: 0, color: BALL_COLORS[0], pocketed: false }];
-  let idx = 1;
-  const startX = 375;
-  const startY = H / 2;
-  for (let row = 0; row < 5; row++) {
-    for (let col = 0; col <= row; col++) {
-      const x = startX + row * (R * 1.82);
-      const y = startY + (col - row / 2) * (R * 2.08);
-      const num = idx === 5 ? 8 : idx === 8 ? 5 : idx;
-      balls.push({ num, x, y, vx: 0, vy: 0, color: BALL_COLORS[num], pocketed: false });
-      idx++;
-    }
-  }
-  return balls;
-}
+const BALL_COLORS: Record<number, string> = {
+  0: '#f8fafc',
+  1: '#facc15',
+  2: '#2563eb',
+  3: '#dc2626',
+  4: '#7c3aed',
+  5: '#ea580c',
+  6: '#16a34a',
+  7: '#7f1d1d',
+  8: '#0f172a',
+  9: '#facc15',
+  10: '#2563eb',
+  11: '#dc2626',
+  12: '#7c3aed',
+  13: '#ea580c',
+  14: '#16a34a',
+  15: '#7f1d1d',
+};
 
 export function PoolGame({ entryFee }: { entryFee: number }) {
-  const { user, activeRoom, apiFetch, applyServerReceipt } = usePlatform();
-  const isOnline = Boolean(activeRoom && activeRoom.gameId === 'pool');
-
+  const { user, activeRoom, sendWs, showToast } = usePlatform();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const ballsRef = useRef<Ball[]>(rackBalls());
-  const aimRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 145, y: H / 2 });
-  const movingRef = useRef(false);
 
-  const [pocketedNums, setPocketedNums] = useState<number[]>([]);
-  const [shots, setShots] = useState(0);
-  const [status, setStatus] = useState('Click and drag back from the white cue ball to aim and shoot.');
+  const isPoolRoom = Boolean(activeRoom && activeRoom.gameId === 'pool');
+  const room = isPoolRoom ? activeRoom! : null;
 
-  const envRef = useRef({
-    user,
-    isOnline,
-    entryFee,
-    shots,
-    activeRoom,
-    apiFetch,
-    applyServerReceipt,
-  });
-  envRef.current = { user, isOnline, entryFee, shots, activeRoom, apiFetch, applyServerReceipt };
+  const pool: PoolState = useMemo(() => {
+    if (room?.gameState && Array.isArray((room.gameState as Partial<PoolState>).balls)) {
+      return room.gameState as unknown as PoolState;
+    }
+    return createInitialPoolState();
+  }, [room]);
 
-  const resetTable = useCallback(() => {
-    ballsRef.current = rackBalls();
-    movingRef.current = false;
-    setPocketedNums([]);
-    setShots(0);
-    setStatus('8 Ball Pool racked. Break shot ready!');
-  }, []);
+  const myPlayer = room?.players.find((p) => p.uid === user?.uid);
+  const mySeat = myPlayer?.seat ?? 0;
+  const isActive = room?.status === 'active';
+  const isMyTurn = isActive && mySeat === pool.turnSeat && pool.winnerSeat === null;
+
+  const [aimAngle, setAimAngle] = useState(0);
+  const [shotPower, setShotPower] = useState(0.65);
+  const [cuePlacement, setCuePlacement] = useState<{ x: number; y: number } | null>(null);
+  const [placeMode, setPlaceMode] = useState(false);
+  const [animatingShotId, setAnimatingShotId] = useState<string | null>(null);
+
+  const animBallsRef = useRef<PoolBall[] | null>(null);
+  const lastShotIdRef = useRef<string | null>(null);
+  const isDraggingAimRef = useRef(false);
 
   useEffect(() => {
+    setCuePlacement(null);
+    setPlaceMode(pool.ballInHand && isMyTurn && !pool.isBreakShot);
+  }, [pool.shotCount, pool.ballInHand, pool.isBreakShot, isMyTurn]);
+
+  useEffect(() => {
+    const shot = pool.lastShot;
+    if (!shot || shot.id === lastShotIdRef.current) return;
+    lastShotIdRef.current = shot.id;
+    setAnimatingShotId(shot.id);
+
+    const speed = shot.power * 25;
+    const sim: PoolBall[] = shot.preBalls.map((b) =>
+      b.num === 0
+        ? { ...b, vx: Math.cos(shot.angle) * speed, vy: Math.sin(shot.angle) * speed }
+        : { ...b }
+    );
+
     let raf = 0;
-    let lastTime = performance.now();
-
-    const tick = (now: number) => {
-      const dt = computeDelta60(now, lastTime);
-      lastTime = now;
-
-      const env = envRef.current;
-      const balls = ballsRef.current;
-      let moving = false;
-
-      const SUBSTEPS = 2;
-      const subDt = dt / SUBSTEPS;
-      const friction = Math.pow(0.978, subDt);
-
-      for (let s = 0; s < SUBSTEPS; s++) {
-        for (const b of balls) {
-          if (b.pocketed) continue;
-          b.x += b.vx * subDt;
-          b.y += b.vy * subDt;
-          b.vx *= friction;
-          b.vy *= friction;
-
-          if (Math.hypot(b.vx, b.vy) < 0.14) {
-            b.vx = 0;
-            b.vy = 0;
-          } else {
-            moving = true;
-          }
-
-          if (b.x - R < RAIL) {
-            b.x = RAIL + R;
-            b.vx = Math.abs(b.vx) * 0.87;
-          } else if (b.x + R > W - RAIL) {
-            b.x = W - RAIL - R;
-            b.vx = -Math.abs(b.vx) * 0.87;
-          }
-          if (b.y - R < RAIL) {
-            b.y = RAIL + R;
-            b.vy = Math.abs(b.vy) * 0.87;
-          } else if (b.y + R > H - RAIL) {
-            b.y = H - RAIL - R;
-            b.vy = -Math.abs(b.vy) * 0.87;
-          }
-
-          for (const pk of POCKETS) {
-            if (Math.hypot(b.x - pk.x, b.y - pk.y) < 15.5) {
-              b.pocketed = true;
-              b.vx = 0;
-              b.vy = 0;
-              soundFx.playCapture();
-              if (b.num === 0) {
-                setStatus('Scratch foul! Cue ball returned to head spot.');
-                setTimeout(() => {
-                  b.pocketed = false;
-                  b.x = 145;
-                  b.y = H / 2;
-                }, 150);
-              } else {
-                setPocketedNums((prev) => (prev.includes(b.num) ? prev : [...prev, b.num]));
-                if (b.num === 8) {
-                  const solidsLeft = balls.some((x) => x.num >= 1 && x.num <= 7 && !x.pocketed);
-                  const won = !solidsLeft;
-                  setStatus(won ? '8-Ball pocketed legally! Rack Cleared!' : 'Early 8-Ball foul! Rack reset to play again.');
-                  if (env.user) {
-                    void env
-                      .apiFetch<{ receipt: SignedReceipt }>('/api/match/settle', {
-                        method: 'POST',
-                        body: JSON.stringify({
-                          gameId: 'pool',
-                          won,
-                          entryFee: env.isOnline ? env.entryFee : 0,
-                          summary: won ? `Cleared 8 Ball Pool in ${env.shots} shots` : 'Early 8-Ball scratch',
-                        }),
-                      })
-                      .then((res) =>
-                        env.applyServerReceipt(
-                          res.receipt,
-                          env.isOnline ? 'multiplayer' : 'practice',
-                          env.activeRoom?.roomCode || 'PRACTICE'
-                        )
-                      )
-                      .catch(() => {});
-                  }
-                }
-              }
-              break;
-            }
-          }
-        }
-
-        for (let i = 0; i < balls.length; i++) {
-          const a = balls[i];
-          if (a.pocketed) continue;
-          for (let j = i + 1; j < balls.length; j++) {
-            const b = balls[j];
-            if (b.pocketed) continue;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const dist = Math.hypot(dx, dy);
-            if (dist > 0 && dist < R * 2) {
-              const nx = dx / dist;
-              const ny = dy / dist;
-              const overlap = R * 2 - dist;
-              a.x -= nx * (overlap / 2);
-              a.y -= ny * (overlap / 2);
-              b.x += nx * (overlap / 2);
-              b.y += ny * (overlap / 2);
-              const dvx = a.vx - b.vx;
-              const dvy = a.vy - b.vy;
-              const impact = dvx * nx + dvy * ny;
-              if (impact > 0) {
-                a.vx -= impact * nx * 0.945;
-                a.vy -= impact * ny * 0.945;
-                b.vx += impact * nx * 0.945;
-                b.vy += impact * ny * 0.945;
-              }
-            }
-          }
-        }
+    const tick = () => {
+      const res = stepPoolBalls(sim);
+      if (res.pocketedNow.length > 0) {
+        soundFx.playCoin();
       }
-
-      movingRef.current = moving;
-
-      const ctx = prepareCanvas2d(canvasRef.current, W, H, true);
-      if (ctx) {
-        ctx.fillStyle = '#451a03';
-        ctx.fillRect(0, 0, W, H);
-        ctx.fillStyle = '#064e3b';
-        ctx.fillRect(RAIL, RAIL, W - RAIL * 2, H - RAIL * 2);
-
-        ctx.strokeStyle = 'rgba(16, 185, 129, 0.32)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(RAIL, RAIL, W - RAIL * 2, H - RAIL * 2);
-
-        ctx.fillStyle = '#fbbf24';
-        for (const dx of [W * 0.25, W * 0.5, W * 0.75]) {
-          ctx.beginPath();
-          ctx.arc(dx, RAIL / 2, 2, 0, Math.PI * 2);
-          ctx.arc(dx, H - RAIL / 2, 2, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        ctx.strokeStyle = 'rgba(255,255,255,0.14)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.moveTo(145, RAIL);
-        ctx.lineTo(145, H - RAIL);
-        ctx.stroke();
-
-        for (const pk of POCKETS) {
-          ctx.fillStyle = '#020617';
-          ctx.beginPath();
-          ctx.arc(pk.x, pk.y, 14, 0, Math.PI * 2);
-          ctx.fill();
-        }
-
-        const cue = balls[0];
-        if (aimRef.current.active && !cue.pocketed && !movingRef.current) {
-          const dx = cue.x - aimRef.current.x;
-          const dy = cue.y - aimRef.current.y;
-          const aimX = cue.x + dx * 2.5;
-          const aimY = cue.y + dy * 2.5;
-
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2;
-          ctx.setLineDash([5, 4]);
-          ctx.beginPath();
-          ctx.moveTo(cue.x, cue.y);
-          ctx.lineTo(aimX, aimY);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.arc(aimX, aimY, R, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.strokeStyle = '#fbbf24';
-          ctx.lineWidth = 4;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(cue.x - dx * 0.2, cue.y - dy * 0.2);
-          ctx.lineTo(aimRef.current.x, aimRef.current.y);
-          ctx.stroke();
-          ctx.lineCap = 'butt';
-        }
-
-        for (const b of balls) {
-          if (b.pocketed) continue;
-          ctx.fillStyle = 'rgba(0,0,0,0.28)';
-          ctx.beginPath();
-          ctx.arc(b.x + 1.4, b.y + 1.8, R, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(b.x, b.y, R, 0, Math.PI * 2);
-          ctx.fillStyle = b.color;
-          ctx.fill();
-
-          if (b.num >= 9) {
-            ctx.fillStyle = '#f8fafc';
-            ctx.fillRect(b.x - R + 2, b.y - 3, (R - 2) * 2, 6);
-          }
-
-          ctx.fillStyle = 'rgba(255,255,255,0.28)';
-          ctx.beginPath();
-          ctx.arc(b.x - R * 0.32, b.y - R * 0.32, R * 0.28, 0, Math.PI * 2);
-          ctx.fill();
-
-          if (b.num > 0) {
-            ctx.fillStyle = '#ffffff';
-            ctx.beginPath();
-            ctx.arc(b.x, b.y, 4.2, 0, Math.PI * 2);
-            ctx.fill();
-            ctx.fillStyle = '#0f172a';
-            ctx.font = 'bold 6.5px monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(String(b.num), b.x, b.y + 0.5);
-          }
-        }
+      animBallsRef.current = sim.map((b) => ({ ...b }));
+      if (res.anyMoving) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        animBallsRef.current = null;
+        setAnimatingShotId(null);
       }
-
-      raf = requestAnimationFrame(tick);
     };
+    soundFx.playClick();
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [pool.lastShot]);
 
-  const toCanvas = (clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
+  const effectiveCueBall = useMemo(() => {
+    const serverCue = pool.balls.find((b) => b.num === 0) || { num: 0, x: 225, y: 240, vx: 0, vy: 0, pocketed: false };
+    if (pool.ballInHand && cuePlacement && isMyTurn) {
+      return { ...serverCue, x: cuePlacement.x, y: cuePlacement.y };
+    }
+    return serverCue;
+  }, [pool.balls, pool.ballInHand, cuePlacement, isMyTurn]);
+
+  const cuePosValid = isValidCuePosition(
+    pool.balls,
+    effectiveCueBall.x,
+    effectiveCueBall.y,
+    pool.isBreakShot
+  );
+
+  // Canvas drawing loop
+  useEffect(() => {
+    let raf = 0;
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+
+      ctx.clearRect(0, 0, POOL_TABLE_W, POOL_TABLE_H);
+
+      // Mahogany wooden outer rails
+      ctx.fillStyle = '#4c2411';
+      ctx.fillRect(0, 0, POOL_TABLE_W, POOL_TABLE_H);
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(1.5, 1.5, POOL_TABLE_W - 3, POOL_TABLE_H - 3);
+
+      // Diamond rail sights
+      ctx.fillStyle = '#fcd34d';
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const dx = POOL_RAIL + (POOL_TABLE_W - POOL_RAIL * 2) * frac;
+        if (frac !== 0.5) {
+          ctx.beginPath();
+          ctx.arc(dx, 20, 3, 0, Math.PI * 2);
+          ctx.arc(dx, POOL_TABLE_H - 20, 3, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
+      // Tournament Emerald Green Felt
+      const grad = ctx.createRadialGradient(
+        POOL_TABLE_W / 2,
+        POOL_TABLE_H / 2,
+        40,
+        POOL_TABLE_W / 2,
+        POOL_TABLE_H / 2,
+        460
+      );
+      grad.addColorStop(0, '#0f764b');
+      grad.addColorStop(1, '#064028');
+      ctx.fillStyle = grad;
+      ctx.fillRect(POOL_RAIL, POOL_RAIL, POOL_TABLE_W - POOL_RAIL * 2, POOL_TABLE_H - POOL_RAIL * 2);
+
+      // Head string line & foot spot
+      ctx.strokeStyle = 'rgba(236, 253, 245, 0.22)';
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(POOL_HEAD_STRING_X, POOL_RAIL);
+      ctx.lineTo(POOL_HEAD_STRING_X, POOL_TABLE_H - POOL_RAIL);
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.arc(620, 240, 4, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(236, 253, 245, 0.25)';
+      ctx.fill();
+
+      // 6 Pockets
+      for (const p of POOL_POCKETS) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+        ctx.fillStyle = '#05080f';
+        ctx.fill();
+        ctx.strokeStyle = '#d97706';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+
+      // Draw Balls
+      const ballsToDraw = animBallsRef.current || pool.balls;
+      for (const rawBall of ballsToDraw) {
+        const b = rawBall.num === 0 && !animBallsRef.current ? effectiveCueBall : rawBall;
+        if (b.pocketed) continue;
+
+        const baseColor = BALL_COLORS[b.num] || '#f8fafc';
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, POOL_BALL_R, 0, Math.PI * 2);
+        ctx.fillStyle = b.num >= 9 ? '#f8fafc' : baseColor;
+        ctx.fill();
+
+        // Stripe band for balls 9..15
+        if (b.num >= 9) {
+          ctx.clip();
+          ctx.fillStyle = baseColor;
+          ctx.fillRect(b.x - POOL_BALL_R, b.y - POOL_BALL_R * 0.52, POOL_BALL_R * 2, POOL_BALL_R * 1.04);
+        }
+        ctx.restore();
+
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, POOL_BALL_R, 0, Math.PI * 2);
+        ctx.strokeStyle = b.num === 0 && pool.ballInHand && isMyTurn && !cuePosValid ? '#ef4444' : 'rgba(15, 23, 42, 0.55)';
+        ctx.lineWidth = b.num === 0 && pool.ballInHand && isMyTurn ? 2.5 : 1.2;
+        ctx.stroke();
+
+        // Number circle on object balls 1..15
+        if (b.num > 0) {
+          ctx.beginPath();
+          ctx.arc(b.x, b.y, 5.2, 0, Math.PI * 2);
+          ctx.fillStyle = '#ffffff';
+          ctx.fill();
+          ctx.fillStyle = '#0f172a';
+          ctx.font = 'bold 7px JetBrains Mono, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(b.num), b.x, b.y + 0.5);
+        }
+      }
+
+      // Aim guide line & wooden Cue Stick when ready to shoot
+      if (isMyTurn && !animatingShotId && !placeMode) {
+        const cx = effectiveCueBall.x;
+        const cy = effectiveCueBall.y;
+
+        // Raycast simple first-hit preview
+        let hitDist = 260;
+        const dx = Math.cos(aimAngle);
+        const dy = Math.sin(aimAngle);
+        for (let step = 8; step <= 700; step += 4) {
+          const px = cx + dx * step;
+          const py = cy + dy * step;
+          if (
+            px <= POOL_RAIL + POOL_BALL_R ||
+            px >= POOL_TABLE_W - POOL_RAIL - POOL_BALL_R ||
+            py <= POOL_RAIL + POOL_BALL_R ||
+            py >= POOL_TABLE_H - POOL_RAIL - POOL_BALL_R
+          ) {
+            hitDist = step;
+            break;
+          }
+          const hitObj = pool.balls.find(
+            (ob) => ob.num !== 0 && !ob.pocketed && Math.hypot(ob.x - px, ob.y - py) <= POOL_BALL_R * 2
+          );
+          if (hitObj) {
+            hitDist = step;
+            break;
+          }
+        }
+
+        ctx.save();
+        ctx.setLineDash([6, 6]);
+        ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(cx + dx * hitDist, cy + dy * hitDist);
+        ctx.stroke();
+        ctx.beginPath();
+        ctx.arc(cx + dx * hitDist, cy + dy * hitDist, POOL_BALL_R, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(52, 211, 153, 0.85)';
+        ctx.stroke();
+        ctx.restore();
+
+        // Cue Stick behind cue ball
+        const pullBack = 18 + shotPower * 42;
+        const stickLen = 220;
+        const tipX = cx - dx * pullBack;
+        const tipY = cy - dy * pullBack;
+        const buttX = cx - dx * (pullBack + stickLen);
+        const buttY = cy - dy * (pullBack + stickLen);
+
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.strokeStyle = '#92400e';
+        ctx.lineWidth = 6.5;
+        ctx.beginPath();
+        ctx.moveTo(buttX, buttY);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#fde68a';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(tipX - dx * 24, tipY - dy * 24);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 4.5;
+        ctx.beginPath();
+        ctx.moveTo(tipX - dx * 5, tipY - dy * 5);
+        ctx.lineTo(tipX, tipY);
+        ctx.stroke();
+        ctx.restore();
+      }
+
+      raf = requestAnimationFrame(draw);
+    };
+    raf = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(raf);
+  }, [pool, effectiveCueBall, cuePosValid, aimAngle, shotPower, isMyTurn, animatingShotId, placeMode]);
+
+  const toTablePoint = (clientX: number, clientY: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 440, y: 240 };
+    const rect = canvas.getBoundingClientRect();
     return {
-      x: ((clientX - rect.left) / rect.width) * W,
-      y: ((clientY - rect.top) / rect.height) * H,
+      x: ((clientX - rect.left) / rect.width) * POOL_TABLE_W,
+      y: ((clientY - rect.top) / rect.height) * POOL_TABLE_H,
     };
   };
 
-  const onDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (movingRef.current) return;
-    e.currentTarget.setPointerCapture?.(e.pointerId);
-    const pos = toCanvas(e.clientX, e.clientY);
-    aimRef.current = { active: true, x: pos.x, y: pos.y };
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!room) {
+      showToast('Create or join a coin room code to play 8 Ball Pool.', 'info');
+      return;
+    }
+    if (!isMyTurn || animatingShotId) return;
+    const pt = toTablePoint(e.clientX, e.clientY);
+    if (placeMode && pool.ballInHand) {
+      setCuePlacement(pt);
+      return;
+    }
+    isDraggingAimRef.current = true;
+    setAimAngle(Math.atan2(pt.y - effectiveCueBall.y, pt.x - effectiveCueBall.x));
   };
 
-  const onMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!aimRef.current.active) return;
-    const pos = toCanvas(e.clientX, e.clientY);
-    aimRef.current.x = pos.x;
-    aimRef.current.y = pos.y;
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!isMyTurn || animatingShotId) return;
+    const pt = toTablePoint(e.clientX, e.clientY);
+    if (placeMode && pool.ballInHand && e.buttons === 1) {
+      setCuePlacement(pt);
+      return;
+    }
+    if (isDraggingAimRef.current) {
+      setAimAngle(Math.atan2(pt.y - effectiveCueBall.y, pt.x - effectiveCueBall.x));
+    }
   };
 
-  const onUp = () => {
-    if (!aimRef.current.active) return;
-    aimRef.current.active = false;
-    const cue = ballsRef.current[0];
-    if (cue.pocketed) return;
-    const dx = cue.x - aimRef.current.x;
-    const dy = cue.y - aimRef.current.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 6) return;
-    const power = Math.min(25, dist * 0.34);
-    cue.vx = (dx / dist) * power;
-    cue.vy = (dy / dist) * power;
-    movingRef.current = true;
-    setShots((s) => s + 1);
-    soundFx.playMove();
+  const handlePointerUp = () => {
+    isDraggingAimRef.current = false;
   };
+
+  const handleShoot = () => {
+    if (!room || !isMyTurn || animatingShotId) return;
+    if (!cuePosValid) {
+      showToast('Place the cue ball cleanly before shooting.', 'error');
+      return;
+    }
+    sendWs('pool:shoot', {
+      roomCode: room.roomCode,
+      angle: aimAngle,
+      power: shotPower,
+      cuePos: pool.ballInHand ? { x: effectiveCueBall.x, y: effectiveCueBall.y } : undefined,
+    });
+  };
+
+  const solidsLeft = pool.balls.filter((b) => !b.pocketed && b.num >= 1 && b.num <= 7).length;
+  const stripesLeft = pool.balls.filter((b) => !b.pocketed && b.num >= 9 && b.num <= 15).length;
 
   return (
     <div>
-      <MultiplayerRoomBar gameId="pool" entryFee={entryFee} onPracticeStart={resetTable} />
+      <MultiplayerRoomBar
+        gameId="pool"
+        entryFee={entryFee}
+        playerCount={2}
+        stakeOptions={[25, 50, 100, 250, 500]}
+        allowPractice={false}
+        requireCoins={true}
+      />
 
-      <div className="space-y-4 rounded-xl border border-slate-800 bg-[#0b1128] p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="font-display text-lg font-semibold text-white">8 Ball Pool Arena</h3>
-            <p className="text-xs text-slate-300">{status}</p>
-          </div>
-          <div className="flex items-center gap-4 text-xs">
-            <span className="font-mono text-sky-400">Shots: {shots}</span>
-            <span className="font-mono text-amber-300">Pocketed: {pocketedNums.length}/15</span>
+      {!room && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/60 bg-[#091c13] px-4 py-3 text-xs text-slate-300">
+          <span>
+            <strong className="text-emerald-300">Real 2P 8 Ball Pool:</strong> Aim anywhere on the felt, adjust shot power, and strike! Send a Room Code to invite a friend. No bots!
+          </span>
+          <span className="font-mono text-amber-300">90% Pot Winner</span>
+        </div>
+      )}
+
+      <div className="space-y-4">
+        <div className="rounded-2xl border border-emerald-900/60 bg-[#091c13] p-3.5 shadow-xl">
+          <canvas
+            ref={canvasRef}
+            width={POOL_TABLE_W}
+            height={POOL_TABLE_H}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={handlePointerUp}
+            className="aspect-[11/6] w-full touch-none cursor-crosshair rounded-xl"
+          />
+
+          {/* Cue Controls Bar */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#05120c] px-4 py-3">
+            <div className="flex flex-1 flex-wrap items-center gap-4">
+              <div className="min-w-[180px] flex-1">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-emerald-300">Shot Power</span>
+                  <span className="font-mono font-bold text-amber-300">{Math.round(shotPower * 100)}%</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.1}
+                  max={1.0}
+                  step={0.02}
+                  value={shotPower}
+                  disabled={!isMyTurn || Boolean(animatingShotId)}
+                  onChange={(e) => setShotPower(Number(e.target.value))}
+                  className="mt-1.5 w-full accent-emerald-400 disabled:opacity-40"
+                />
+              </div>
+
+              {pool.ballInHand && isMyTurn && !animatingShotId && (
+                <button
+                  type="button"
+                  onClick={() => setPlaceMode((prev) => !prev)}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold transition-colors ${
+                    placeMode
+                      ? 'border-amber-400 bg-amber-400/20 text-amber-200'
+                      : 'border-emerald-700 bg-[#091c13] text-emerald-300'
+                  }`}
+                >
+                  <Hand className="h-3.5 w-3.5" />
+                  {placeMode ? 'Done Placing Cue Ball' : 'Move Cue Ball (Ball-in-Hand)'}
+                </button>
+              )}
+            </div>
+
             <button
               type="button"
-              onClick={resetTable}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1.5 font-medium text-slate-200 hover:bg-slate-700"
+              disabled={!isMyTurn || Boolean(animatingShotId) || placeMode || !cuePosValid}
+              onClick={handleShoot}
+              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <RotateCcw className="h-3.5 w-3.5" /> Re-Rack
+              <Target className="h-4 w-4" />
+              Shoot ({Math.round(shotPower * 100)}%)
             </button>
           </div>
         </div>
 
-        <canvas
-          ref={canvasRef}
-          width={W}
-          height={H}
-          onPointerDown={onDown}
-          onPointerMove={onMove}
-          onPointerUp={onUp}
-          onPointerCancel={onUp}
-          className="mx-auto aspect-[560/310] w-full max-w-[680px] touch-none rounded-lg"
-        />
-
-        {pocketedNums.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
-            <span>Pocketed Balls:</span>
-            {pocketedNums.map((n) => (
-              <span
-                key={n}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-800 font-mono font-bold text-slate-100"
+        {/* Table Status & Player Groups */}
+        <div className="grid gap-4 md:grid-cols-3">
+          {[0, 1].map((seatIdx) => {
+            const p = room?.players[seatIdx];
+            const grp = pool.seatGroups[seatIdx];
+            const isTurn = isActive && pool.turnSeat === seatIdx && pool.winnerSeat === null;
+            const rem = grp === 'solid' ? solidsLeft : grp === 'stripe' ? stripesLeft : 7;
+            return (
+              <div
+                key={seatIdx}
+                className={`rounded-xl border p-4 text-xs ${
+                  isTurn ? 'border-emerald-400 bg-emerald-500/10' : 'border-emerald-900/60 bg-[#091c13]'
+                }`}
               >
-                {n}
-              </span>
-            ))}
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 font-semibold text-white">
+                    <Users className="h-3.5 w-3.5 text-emerald-400" />
+                    {p ? p.displayName : `Seat ${seatIdx + 1}`}
+                    {p?.uid === user?.uid ? ' (You)' : ''}
+                  </span>
+                  {pool.winnerSeat === seatIdx && <Crown className="h-4 w-4 text-amber-300" />}
+                </div>
+                <p className="mt-1.5 font-mono text-amber-300">
+                  {grp ? `${grp.toUpperCase()}S (${rem} left)` : 'Open Table'}
+                </p>
+              </div>
+            );
+          })}
+
+          <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-4 text-xs">
+            <p className="font-mono text-[11px] font-semibold text-emerald-400">
+              {pool.winnerSeat !== null
+                ? 'MATCH COMPLETE'
+                : animatingShotId
+                  ? 'SHOT IN MOTION'
+                  : isMyTurn
+                    ? 'YOUR TURN TO AIM'
+                    : room?.status === 'waiting'
+                      ? 'WAITING FOR OPPONENT'
+                      : 'OPPONENT AIMING'}
+            </p>
+            <p className="mt-1.5 leading-relaxed text-slate-200">{pool.lastEvent}</p>
           </div>
-        )}
+        </div>
       </div>
     </div>
   );

@@ -37,7 +37,7 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
     if (isInstallable) {
       const outcome = await promptInstall();
       if (outcome === 'accepted') {
-        showToast('MALAMAL 365 installed to your home screen!', 'success');
+        showToast('DHOOM installed to your home screen!', 'success');
       }
       return;
     }
@@ -47,8 +47,8 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
   const handleShareApp = async () => {
     const shareUrl = window.location.origin;
     const shareData = {
-      title: 'MALAMAL 365 — Gaming Arena',
-      text: 'Play Ludo, Andar Bahar, Colour Prediction, Candy Crush 2P, Chess & Cricket on MALAMAL 365!',
+      title: 'DHOOM — Gaming Arena',
+      text: 'Play Colour Prediction, Andar Bahar, Candy Crush 2P & Cricket on DHOOM!',
       url: shareUrl,
     };
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
@@ -82,7 +82,7 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
         ) : (
           <a
             href="/api/download/android-apk-kit"
-            download="malamal365-android-apk-kit.zip"
+            download="dhoom-android-apk-kit.zip"
             className="inline-flex items-center gap-2 rounded-lg border border-amber-400/45 bg-amber-400/10 px-3.5 py-2 text-xs font-semibold text-amber-200 transition-colors hover:bg-amber-400/20"
           >
             <Download className="h-3.5 w-3.5 text-amber-400" />
@@ -94,9 +94,9 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
           <button
             type="button"
             onClick={handleInstallClick}
-            className="inline-flex items-center gap-2 rounded-lg border border-sky-400/50 bg-sky-500/15 px-3.5 py-2 text-xs font-semibold text-sky-200 transition-colors hover:bg-sky-500/25"
+            className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
           >
-            <Smartphone className="h-3.5 w-3.5 text-sky-400" />
+            <Smartphone className="h-3.5 w-3.5 text-emerald-400" />
             {isIOS ? 'Install on iPhone / iPad' : 'Install Instant App (PWA)'}
           </button>
         )}
@@ -104,19 +104,19 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
         <button
           type="button"
           onClick={() => void handleShareApp()}
-          className="inline-flex items-center gap-2 rounded-lg border border-violet-400/45 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 transition-colors hover:bg-violet-500/25"
+          className="inline-flex items-center gap-2 rounded-lg border border-green-400/45 bg-green-500/15 px-3.5 py-2 text-xs font-semibold text-green-200 transition-colors hover:bg-green-500/25"
         >
-          <Share2 className="h-3.5 w-3.5 text-violet-300" />
+          <Share2 className="h-3.5 w-3.5 text-green-300" />
           Share App Link
         </button>
       </div>
 
       {showApkGuideModal && apkStatus?.available && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0d142f] p-6 text-slate-100 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020a06]/85 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-800/60 bg-[#091c13] p-6 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-emerald-900/60 pb-3">
               <div>
-                <h3 className="font-display text-lg font-bold text-white">Install MALAMAL 365 Android APK</h3>
+                <h3 className="font-display text-lg font-bold text-white">Install DHOOM Android APK</h3>
                 <p className="font-mono text-[11px] text-emerald-400">
                   {apkStatus.fileName} · v{apkStatus.version} · {formatBytes(apkStatus.sizeBytes)}
                 </p>
@@ -125,34 +125,34 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
                 type="button"
                 onClick={() => setShowApkGuideModal(false)}
                 aria-label="Close APK download modal"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded-lg p-1 text-slate-400 hover:bg-emerald-900/50 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
 
             {apkStatus.releaseNotes && (
-              <p className="mt-3 rounded-lg border border-slate-800 bg-[#070b1e] px-3 py-2 text-xs text-slate-300">
+              <p className="mt-3 rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 text-xs text-slate-300">
                 {apkStatus.releaseNotes}
               </p>
             )}
 
             <ol className="mt-4 space-y-2.5 text-xs leading-relaxed text-slate-300">
               <li className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                 <span>Tap <strong className="text-white">Download .APK File</strong> below on your Android phone.</span>
               </li>
               <li className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                 <span>Open the downloaded file and allow <strong className="text-white">Install unknown apps</strong> for your browser if prompted.</span>
               </li>
               <li className="flex items-start gap-2">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
-                <span>Tap <strong className="text-white">Install</strong> to launch MALAMAL 365 directly from your Android home screen.</span>
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
+                <span>Tap <strong className="text-white">Install</strong> to launch DHOOM directly from your Android home screen.</span>
               </li>
             </ol>
 
-            <div className="mt-4 flex items-center gap-2 rounded-lg border border-slate-800 bg-[#070b1e] px-3 py-2 font-mono text-[10px] text-slate-400">
+            <div className="mt-4 flex items-center gap-2 rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 font-mono text-[10px] text-slate-400">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
               <span className="truncate">SHA-256: {apkStatus.sha256}</span>
             </div>
@@ -170,7 +170,7 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
               <button
                 type="button"
                 onClick={() => setShowApkGuideModal(false)}
-                className="rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                className="rounded-lg border border-emerald-800/60 bg-[#06150e] px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-emerald-950"
               >
                 Close
               </button>
@@ -180,22 +180,22 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
       )}
 
       {showIOSModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-md rounded-2xl border border-slate-700 bg-[#0d142f] p-6 text-slate-100 shadow-2xl">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-              <h3 className="font-display text-lg font-bold text-white">Install MALAMAL 365 on iOS</h3>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#020a06]/85 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-2xl border border-emerald-800/60 bg-[#091c13] p-6 text-slate-100 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-emerald-900/60 pb-3">
+              <h3 className="font-display text-lg font-bold text-white">Install DHOOM on iOS</h3>
               <button
                 type="button"
                 onClick={() => setShowIOSModal(false)}
                 aria-label="Close install instructions"
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                className="rounded-lg p-1 text-slate-400 hover:bg-emerald-900/50 hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
             <ol className="mt-4 space-y-3 text-xs leading-relaxed text-slate-300">
               <li className="flex items-start gap-2.5">
-                <Share className="mt-0.5 h-4 w-4 shrink-0 text-sky-400" />
+                <Share className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
                 <span>
                   Tap the <strong className="text-white">Share</strong> button in the Safari toolbar.
                 </span>
@@ -210,7 +210,7 @@ export function MobileInstallActions({ compact = false }: { compact?: boolean })
             <button
               type="button"
               onClick={() => setShowIOSModal(false)}
-              className="mt-5 w-full rounded-lg bg-sky-500 py-2.5 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+              className="mt-5 w-full rounded-lg bg-emerald-500 py-2.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
             >
               Got It
             </button>

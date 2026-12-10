@@ -23,69 +23,36 @@ import {
   type ExternalLivePoolBet,
 } from '../src/shared/standaloneRoundEngine.ts';
 import {
-  applyLudoMove,
-  createInitialLudoState,
   gameEngine,
-  getLegalLudoTokens,
   signReceipt,
   verifyReceipt,
 } from '../src/server/gameEngine.ts';
 import { buildDirectoryZipBuffer } from '../src/server/zipBuilder.ts';
-import {
-  createInitialChessState,
-  getLegalMovesForSquare,
-  makeChessMove,
-  pickBotChessMove,
-} from '../src/games/chessEngine.ts';
 
-describe('MALAMAL 365 Server-Authoritative Engine', () => {
-  it('Ludo requires a 6 to launch from yard and handles opponent capture', () => {
-    const state = createInitialLudoState();
-    expect(getLegalLudoTokens(state, 0, 4)).toEqual([]);
-    expect(getLegalLudoTokens(state, 0, 6)).toEqual([0, 1, 2, 3]);
-
-    // Put seat 0 at progress 14 (global 14, non-safe) and seat 1 at progress 1 (global 14)
-    state.tokens[0][0] = 10;
-    state.tokens[1][0] = 1; // global tile 14
-    state.lastDice = 4;
-    state.mustRoll = false;
-
-    const res = applyLudoMove(state, 0, 0, 2);
-    expect(res.error).toBeUndefined();
-    expect(res.nextState.tokens[0][0]).toBe(14);
-    expect(res.nextState.tokens[1][0]).toBe(-1); // captured back to yard
-    expect(res.nextTurnSeat).toBe(0); // bonus turn on capture
-  });
-
-  it('Chess generates 20 legal opening moves for White and detects checkmate', () => {
-    const chess = createInitialChessState();
-    let totalMoves = 0;
-    for (let r = 0; r < 8; r++) {
-      for (let c = 0; c < 8; c++) {
-        totalMoves += getLegalMovesForSquare(chess, r, c).length;
-      }
+describe('DHOOM Server-Authoritative Engine', () => {
+  it('Includes chess, ludo, carrom, and pool in active multiplayer game catalog (14 modules)', () => {
+    const ids = new Set(gameEngine.gameConfigs.map((g) => g.id as string));
+    expect(ids.has('ludo')).toBe(true);
+    expect(ids.has('chess')).toBe(true);
+    expect(ids.has('carrom')).toBe(true);
+    expect(ids.has('pool')).toBe(true);
+    for (const id of ['chess', 'carrom', 'ludo', 'pool'] as const) {
+      const cfg = gameEngine.gameConfigs.find((g) => g.id === id);
+      expect(cfg?.supportsMultiplayer).toBe(true);
+      expect(cfg?.enabled).toBe(true);
     }
-    expect(totalMoves).toBe(20);
-
-    // Fool's Mate sequence: f3, e5, g4, Qh4#
-    let s = makeChessMove(chess, [6, 5], [5, 5]);
-    s = makeChessMove(s, [1, 4], [3, 4]);
-    s = makeChessMove(s, [6, 6], [4, 6]);
-    s = makeChessMove(s, [0, 3], [4, 7]);
-    expect(s.winner).toBe('b');
-    expect(s.inCheck).toBe(true);
-    expect(pickBotChessMove(chess)).not.toBeNull();
+    expect(gameEngine.gameConfigs).toHaveLength(14);
   });
 
   it('HMAC settlement receipt verifies valid payloads and rejects tampering', () => {
     const receipt = signReceipt({
       uid: 'user_abc',
-      action: 'ludo_win',
-      gameId: 'ludo',
+      action: 'candy_win',
+      gameId: 'candy_crush',
       netCoins: 180,
       rankPointsDelta: 30,
       won: true,
-      summary: 'Won Royal Ludo',
+      summary: 'Won Candy Crush 2P',
     });
     expect(verifyReceipt(receipt)).toBe(true);
     expect(verifyReceipt({ ...receipt, netCoins: 99999 })).toBe(false);
@@ -134,7 +101,7 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
 
   it('Packages Flutter Android APK kit into a valid PKZIP archive', () => {
     const flutterDir = path.resolve(process.cwd(), 'deliverables', 'flutter_app');
-    const zipBuf = buildDirectoryZipBuffer(flutterDir, 'malamal365-android-apk-kit');
+    const zipBuf = buildDirectoryZipBuffer(flutterDir, 'dhoom-android-apk-kit');
     expect(zipBuf.subarray(0, 2).toString('utf8')).toBe('PK');
     expect(zipBuf.byteLength).toBeGreaterThan(2000);
   });
@@ -163,22 +130,22 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
   });
 
   it('Supports Admin live game configuration, global broadcasts, and closing rooms', () => {
-    const original = gameEngine.gameConfigs.find((g) => g.id === 'chess');
+    const original = gameEngine.gameConfigs.find((g) => g.id === 'candy_crush');
     const prevFee = original?.entryFee ?? 50;
 
-    const updated = gameEngine.updateGameConfig('chess', { entryFee: 75, rewardMultiplier: 2.5 }, 'admin_test');
+    const updated = gameEngine.updateGameConfig('candy_crush', { entryFee: 75, rewardMultiplier: 2.5 }, 'admin_test');
     expect(updated.ok).toBe(true);
     expect(updated.game?.entryFee).toBe(75);
     expect(updated.game?.rewardMultiplier).toBe(2.5);
 
     // Restore original entryFee
-    gameEngine.updateGameConfig('chess', { entryFee: prevFee, rewardMultiplier: original?.rewardMultiplier ?? 1.9 }, 'admin_test');
+    gameEngine.updateGameConfig('candy_crush', { entryFee: prevFee, rewardMultiplier: original?.rewardMultiplier ?? 1.9 }, 'admin_test');
 
     const broadcast = gameEngine.publishBroadcast('Test Notice', 'Maintenance complete', 'system', 'admin_test');
     expect(broadcast.title).toBe('Test Notice');
     expect(gameEngine.announcements[0]?.id).toBe(broadcast.id);
 
-    const room = gameEngine.createRoom('ludo', 'host_u1', 'Host', 'multiplayer', true);
+    const room = gameEngine.createRoom('arcade', 'host_u1', 'Host', 'multiplayer', true);
     const closed = gameEngine.closeRoomByAdmin(room.roomCode, 'admin_test');
     expect(closed.ok).toBe(true);
     expect(gameEngine.rooms.has(room.roomCode)).toBe(false);
@@ -206,33 +173,6 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     expect(replied.ok).toBe(true);
     expect(replied.ticket?.status).toBe('resolved');
     expect(replied.ticket?.adminReply).toContain('Android Settings');
-  });
-
-  it('Supports 3-player and 4-player Ludo rooms and cycles turns cleanly', () => {
-    const room4 = gameEngine.createRoom('ludo', 'p1', 'Player 1', 'multiplayer', true, 4);
-    expect(room4.maxPlayers).toBe(4);
-    expect(room4.status).toBe('waiting');
-
-    gameEngine.joinRoom(room4.roomCode, 'p2', 'Player 2');
-    gameEngine.joinRoom(room4.roomCode, 'p3', 'Player 3');
-    expect(room4.status).toBe('waiting');
-
-    const full = gameEngine.joinRoom(room4.roomCode, 'p4', 'Player 4');
-    expect(full.room?.status).toBe('active');
-    expect(full.room?.players).toHaveLength(4);
-
-    const state = createInitialLudoState();
-    state.tokens[0][0] = 5;
-    state.lastDice = 3;
-    state.mustRoll = false;
-    const step = applyLudoMove(state, 0, 0, 4);
-    expect(step.nextTurnSeat).toBe(1);
-
-    state.tokens[3][0] = 5;
-    state.lastDice = 4;
-    state.mustRoll = false;
-    const wrap = applyLudoMove(state, 3, 0, 4);
-    expect(wrap.nextTurnSeat).toBe(0);
   });
 
   it('Deals server-authoritative Andar Bahar rounds and handles 2-Player Candy Crush swaps', () => {
@@ -497,7 +437,7 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     expect(tickA.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
     expect(tickB.andarBaharRound.lastSettled?.winningSide).toBe('bahar');
 
-    // 3. Standalone higher-bet-wins slot (45%) lets the highest pooled option win for everyone
+    // 3. Standalone higher-bet-wins slot (~20%) lets the highest pooled option win for everyone
     const highMgr = new StandaloneRoundManager(highSlot * PREDICTION_ROUND_DURATION_MS + 3000);
     highMgr.syncFirestorePoolBets([
       {
@@ -523,7 +463,7 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
     expect(settledHigh.colourRound.lastSettled?.colour).toBe('emerald');
   });
 
-  it('Enforces 55% lower-bet / 45% higher-bet split across server & standalone rounds', () => {
+  it('Enforces 80% maximum-bet loss / 20% higher-bet win split across server & standalone rounds', () => {
     let serverHighCount = 0;
     let serverLowCount = 0;
 
@@ -539,46 +479,225 @@ describe('MALAMAL 365 Server-Authoritative Engine', () => {
       else if (winner === 'crimson') serverLowCount++;
     }
 
-    expect(serverHighCount).toBe(9);
-    expect(serverLowCount).toBe(11);
+    expect(serverHighCount).toBe(4);
+    expect(serverLowCount).toBe(16);
 
     let standaloneHighCount = 0;
     for (let slot = 46000000; slot < 46001000; slot++) {
       if (isStandaloneHigherWinSlot('colour_game', slot)) standaloneHighCount++;
     }
-    expect(standaloneHighCount).toBeGreaterThanOrEqual(390);
-    expect(standaloneHighCount).toBeLessThanOrEqual(510);
+    expect(standaloneHighCount).toBeGreaterThanOrEqual(150);
+    expect(standaloneHighCount).toBeLessThanOrEqual(250);
   });
 
-  it('Supports Free Ludo Rooms, expectedGameId validation, and host startRoomEarly with 2+ players', () => {
-    const freeLudo = gameEngine.createRoom('ludo', 'host_f1', 'Host Free', 'multiplayer', true, 4, 0);
-    expect(freeLudo.entryFee).toBe(0);
-    expect(freeLudo.potCoins).toBe(0);
-    expect(freeLudo.maxPlayers).toBe(4);
+  it('Supports Free Multiplayer Rooms, expectedGameId validation, and host startRoomEarly with 2+ players', () => {
+    const freeQuizRoom = gameEngine.createRoom('quiz', 'host_f1', 'Host Free', 'multiplayer', true, 4, 0);
+    expect(freeQuizRoom.entryFee).toBe(0);
+    expect(freeQuizRoom.potCoins).toBe(0);
+    expect(freeQuizRoom.maxPlayers).toBe(4);
 
-    // Reject joining a Ludo room from Chess
-    const wrongGame = gameEngine.joinRoom(freeLudo.roomCode, 'guest_1', 'Guest 1', 'chess');
-    expect(wrongGame.error).toContain('ludo');
+    // Reject joining a Quiz room from Football
+    const wrongGame = gameEngine.joinRoom(freeQuizRoom.roomCode, 'guest_1', 'Guest 1', 'football');
+    expect(wrongGame.error).toContain('quiz');
 
     // Reject startRoomEarly with only 1 player
-    const tooEarly = gameEngine.startRoomEarly(freeLudo.roomCode, 'host_f1');
+    const tooEarly = gameEngine.startRoomEarly(freeQuizRoom.roomCode, 'host_f1');
     expect(tooEarly.error).toContain('2 players');
 
-    // Second player joins Ludo room
-    const joined = gameEngine.joinRoom(freeLudo.roomCode, 'guest_1', 'Guest 1', 'ludo');
+    // Second player joins Quiz room
+    const joined = gameEngine.joinRoom(freeQuizRoom.roomCode, 'guest_1', 'Guest 1', 'quiz');
     expect(joined.error).toBeUndefined();
     expect(joined.room?.status).toBe('waiting');
 
     // Non-host cannot start early
-    const nonHostStart = gameEngine.startRoomEarly(freeLudo.roomCode, 'guest_1');
+    const nonHostStart = gameEngine.startRoomEarly(freeQuizRoom.roomCode, 'guest_1');
     expect(nonHostStart.error).toContain('host');
 
     // Host starts 4P room early with 2 players active
-    const hostStart = gameEngine.startRoomEarly(freeLudo.roomCode, 'host_f1');
+    const hostStart = gameEngine.startRoomEarly(freeQuizRoom.roomCode, 'host_f1');
     expect(hostStart.error).toBeUndefined();
     expect(hostStart.room?.status).toBe('active');
     expect(hostStart.room?.players).toHaveLength(2);
   });
+
+  it('Configures Admin UPI, validates Deposit UTR & Withdrawal user UPI, and prevents double-processing', () => {
+    const badUpi = gameEngine.updateUpiSettings({ upiId: 'invalid-upi-without-at' }, 'parvezawz@gmail.com');
+    expect(badUpi.ok).toBe(false);
+
+    const savedUpi = gameEngine.updateUpiSettings(
+      {
+        upiId: 'malamaldesk@okicici',
+        upiName: 'DHOOM Desk',
+        minDeposit: 100,
+        minWithdrawal: 200,
+        enabled: true,
+      },
+      'parvezawz@gmail.com'
+    );
+    expect(savedUpi.ok).toBe(true);
+    expect(savedUpi.settings?.upiId).toBe('malamaldesk@okicici');
+
+    // Deposit requires valid 6+ char UTR
+    const badDep = gameEngine.createPaymentRequest({
+      userId: 'u_pay1',
+      userDisplayName: 'Player One',
+      userEmail: 'u1@example.com',
+      type: 'deposit',
+      amount: 500,
+      upiId: 'malamaldesk@okicici',
+      utrNumber: '123',
+    });
+    expect(badDep.ok).toBe(false);
+
+    const okDep = gameEngine.createPaymentRequest({
+      id: 'dep_test_1',
+      userId: 'u_pay1',
+      userDisplayName: 'Player One',
+      userEmail: 'u1@example.com',
+      type: 'deposit',
+      amount: 500,
+      upiId: 'malamaldesk@okicici',
+      utrNumber: '432198765432',
+    });
+    expect(okDep.ok).toBe(true);
+    expect(okDep.request?.status).toBe('pending');
+
+    const approvedDep = gameEngine.processPaymentRequest({
+      requestId: 'dep_test_1',
+      action: 'approve',
+      adminNote: 'UTR verified in bank statement',
+      processedBy: 'parvezawz@gmail.com',
+    });
+    expect(approvedDep.ok).toBe(true);
+    expect(approvedDep.request?.status).toBe('approved');
+
+    // Double-processing guard blocks approving/rejecting again
+    const doubleProcess = gameEngine.processPaymentRequest({
+      requestId: 'dep_test_1',
+      action: 'approve',
+      processedBy: 'parvezawz@gmail.com',
+    });
+    expect(doubleProcess.ok).toBe(false);
+
+    // Withdrawal validates user UPI ID
+    const badWd = gameEngine.createPaymentRequest({
+      userId: 'u_pay1',
+      userDisplayName: 'Player One',
+      userEmail: 'u1@example.com',
+      type: 'withdrawal',
+      amount: 300,
+      upiId: 'not_a_upi',
+    });
+    expect(badWd.ok).toBe(false);
+
+    const okWd = gameEngine.createPaymentRequest({
+      id: 'wd_test_1',
+      userId: 'u_pay1',
+      userDisplayName: 'Player One',
+      userEmail: 'u1@example.com',
+      type: 'withdrawal',
+      amount: 300,
+      upiId: 'playerone@ybl',
+    });
+    expect(okWd.ok).toBe(true);
+    expect(okWd.request?.upiId).toBe('playerone@ybl');
+
+    const paidWd = gameEngine.processPaymentRequest({
+      requestId: 'wd_test_1',
+      action: 'approve',
+      utrNumber: '987654321098',
+      adminNote: 'Paid via PhonePe UPI',
+      processedBy: 'parvezawz@gmail.com',
+    });
+    expect(paidWd.ok).toBe(true);
+    expect(paidWd.request?.status).toBe('approved');
+    expect(paidWd.request?.utrNumber).toBe('987654321098');
+  });
+
+  it('Enforces zero bots and coin-only rooms for Chess, Carrom, Ludo, and 8 Ball Pool with waiting room refunds', () => {
+    for (const id of ['chess', 'carrom', 'ludo', 'pool'] as const) {
+      const room = gameEngine.createRoom(id, `host_${id}`, 'Host User', 'practice', true, 2, 0);
+      expect(room.mode).toBe('multiplayer');
+      expect(room.status).toBe('waiting');
+      expect(room.entryFee).toBeGreaterThanOrEqual(10);
+      expect(room.players.some((p) => p.uid === 'server_ai_bot')).toBe(false);
+    }
+
+    // Open room listing + waiting room cancel refund
+    const openLudo = gameEngine.createRoom('ludo', 'ludo_host', 'Ludo Host', 'multiplayer', false, 4, 100);
+    expect(gameEngine.listOpenRooms('ludo').some((r) => r.roomCode === openLudo.roomCode)).toBe(true);
+    const joinLudoGuest = gameEngine.joinRoom(openLudo.roomCode, 'ludo_guest', 'Ludo Guest', 'ludo');
+    expect(joinLudoGuest.room?.players).toHaveLength(2);
+
+    const cancelled = gameEngine.leaveWaitingRoom(openLudo.roomCode, 'ludo_host');
+    expect(cancelled.cancelled).toBe(true);
+    expect(cancelled.refunds).toHaveLength(2);
+    expect(cancelled.refunds![0].action).toBe('room_refund');
+    expect(cancelled.refunds![0].netCoins).toBe(100);
+    expect(verifyReceipt(cancelled.refunds![0])).toBe(true);
+    expect(gameEngine.rooms.has(openLudo.roomCode)).toBe(false);
+  });
+
+  it('Runs real user-vs-user Chess, Ludo, Carrom, and 8 Ball Pool matches with server validation and receipts', () => {
+    // 1. Chess: White opens e2->e4, Black responds e7->e5, Black resigns -> White wins 90% pot
+    const chessRoom = gameEngine.createRoom('chess', 'ch_w', 'White Player', 'multiplayer', true, 2, 100);
+    gameEngine.joinRoom(chessRoom.roomCode, 'ch_b', 'Black Player', 'chess');
+    expect(chessRoom.status).toBe('active');
+    expect(chessRoom.potCoins).toBe(200);
+
+    // Reject Black moving out of turn
+    const outOfTurn = gameEngine.handleChessMove(chessRoom.roomCode, 'ch_b', [1, 4], [3, 4]);
+    expect(outOfTurn.error).toBeTruthy();
+
+    const m1 = gameEngine.handleChessMove(chessRoom.roomCode, 'ch_w', [6, 4], [4, 4]);
+    expect(m1.error).toBeUndefined();
+    expect(m1.room?.turnSeat).toBe(1);
+
+    const m2 = gameEngine.handleChessMove(chessRoom.roomCode, 'ch_b', [1, 4], [3, 4]);
+    expect(m2.error).toBeUndefined();
+    expect(m2.room?.turnSeat).toBe(0);
+
+    const resigned = gameEngine.handleChessResign(chessRoom.roomCode, 'ch_b');
+    expect(resigned.error).toBeUndefined();
+    expect(resigned.room?.status).toBe('completed');
+    expect(resigned.room?.winnerUid).toBe('ch_w');
+    expect(resigned.receipt?.netCoins).toBe(180);
+    expect(verifyReceipt(resigned.receipt!)).toBe(true);
+
+    // 2. Ludo: 3P startRoomEarly adjusts playerColors & handles dice rolls
+    const ludoRoom = gameEngine.createRoom('ludo', 'lu_1', 'Ludo 1', 'multiplayer', true, 4, 50);
+    gameEngine.joinRoom(ludoRoom.roomCode, 'lu_2', 'Ludo 2', 'ludo');
+    gameEngine.joinRoom(ludoRoom.roomCode, 'lu_3', 'Ludo 3', 'ludo');
+    const started = gameEngine.startRoomEarly(ludoRoom.roomCode, 'lu_1');
+    expect(started.error).toBeUndefined();
+    expect(started.room?.status).toBe('active');
+    expect((started.room?.gameState as { playerColors: string[] }).playerColors).toHaveLength(3);
+
+    const rolled = gameEngine.handleLudoRoll(ludoRoom.roomCode, 'lu_1');
+    expect(rolled.error).toBeUndefined();
+    const ludoState = rolled.room?.gameState as { diceValue: number | null; rollCount: number };
+    expect(ludoState.rollCount).toBe(1);
+    expect(ludoState.diceValue).toBeGreaterThanOrEqual(1);
+    expect(ludoState.diceValue).toBeLessThanOrEqual(6);
+
+    // 3. Carrom: 2P user match validates striker shot & simulates physics
+    const carromRoom = gameEngine.createRoom('carrom', 'ca_1', 'Carrom 1', 'multiplayer', true, 2, 50);
+    gameEngine.joinRoom(carromRoom.roomCode, 'ca_2', 'Carrom 2', 'carrom');
+    const shot = gameEngine.handleCarromShoot(carromRoom.roomCode, 'ca_1', 300, -Math.PI / 2, 0.85);
+    expect(shot.error).toBeUndefined();
+    const cState = shot.room?.gameState as { lastShot: { prePucks: unknown[] } | null };
+    expect(cState.lastShot?.prePucks.length).toBeGreaterThan(0);
+
+    // 4. 8 Ball Pool: 2P user match breaks rack & computes deterministic physics replay
+    const poolRoom = gameEngine.createRoom('pool', 'po_1', 'Pool 1', 'multiplayer', true, 2, 100);
+    gameEngine.joinRoom(poolRoom.roomCode, 'po_2', 'Pool 2', 'pool');
+    const breakRes = gameEngine.handlePoolShoot(poolRoom.roomCode, 'po_1', 0, 0.92);
+    expect(breakRes.error).toBeUndefined();
+    const pState = breakRes.room?.gameState as { shotCount: number; lastShot: { preBalls: unknown[] } | null };
+    expect(pState.shotCount).toBe(1);
+    expect(pState.lastShot?.preBalls).toHaveLength(16);
+  });
 });
+
 
 

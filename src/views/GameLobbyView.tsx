@@ -51,17 +51,17 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
 
   return (
     <section className="space-y-6">
-      <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0d142f] p-6">
+      <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-emerald-900/60 bg-[#091c13] p-6">
         <div>
-          <p className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-sky-400">
+          <p className="inline-flex items-center gap-1.5 font-mono text-xs font-semibold text-emerald-400">
             <Gamepad2 className="h-3.5 w-3.5" />
             Unified Game Lobby · {gameConfigs.length} Playable Arenas
           </p>
           <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
-            All MALAMAL 365 Games
+            All DHOOM Games
           </h1>
           <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-slate-300 sm:text-sm">
-            Launch Board &amp; Card tables, 120fps Colour Prediction, 2-Player Candy Crush, Andar Bahar, Cricket, or Arcade challenges from one clean lobby.
+            Play real user-vs-user Chess, Carrom, Ludo, and 8 Ball Pool coin rooms with shareable room codes, plus Colour Prediction, Andar Bahar, Cricket, Football, Quiz, and Arcade arenas.
           </p>
         </div>
 
@@ -74,14 +74,14 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search games..."
               aria-label="Search games in lobby"
-              className="w-48 rounded-lg border border-slate-700 bg-[#070b1e] py-2 pr-3 pl-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-sky-400 focus:outline-none sm:w-56"
+              className="w-48 rounded-lg border border-emerald-800/60 bg-[#05120c] py-2 pr-3 pl-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none sm:w-56"
             />
           </div>
 
           <button
             type="button"
             onClick={toggleMute}
-            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-800 bg-[#080d22] px-3 py-2 text-slate-300 hover:text-white"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 text-slate-300 hover:text-white"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
             {muted ? 'Muted' : 'Audio FX'}
@@ -91,7 +91,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
             <button
               type="button"
               onClick={logout}
-              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-800 bg-[#080d22] px-3 py-2 text-slate-300 hover:text-white"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 text-slate-300 hover:text-white"
             >
               <LogOut className="h-3.5 w-3.5" /> Sign Out
             </button>
@@ -100,10 +100,10 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
       </div>
 
       {/* Category Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800 bg-[#0d142f] p-1">
+      <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-emerald-900/60 bg-[#091c13] p-1">
         {[
           { id: 'all' as const, label: `All ${gameConfigs.length} Games` },
-          { id: 'board_cue' as const, label: 'Board, Cards & Cue' },
+          { id: 'board_cue' as const, label: 'Board, Cue & Cards' },
           { id: 'prediction' as const, label: 'Prediction' },
           { id: 'cricket' as const, label: 'Cricket' },
           { id: 'sports_trivia' as const, label: 'Sports & Quiz' },
@@ -114,7 +114,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
             type="button"
             onClick={() => setFilter(tab.id)}
             className={`whitespace-nowrap shrink-0 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
-              filter === tab.id ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'
+              filter === tab.id ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
             }`}
           >
             {tab.label}
@@ -124,7 +124,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
 
       {/* All Games Grid */}
       {filteredGames.length === 0 ? (
-        <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-10 text-center">
+        <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-10 text-center">
           <p className="text-sm font-semibold text-white">No matching games found</p>
           <p className="mt-1 text-xs text-slate-400">Try clearing your search filter to view all arenas.</p>
           <button
@@ -133,7 +133,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
               setFilter('all');
               setQuery('');
             }}
-            className="mt-4 rounded-lg bg-sky-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-sky-400"
+            className="mt-4 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
           >
             Show All {gameConfigs.length} Games
           </button>
@@ -144,7 +144,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
             <article
               key={game.id}
               onClick={() => onLaunchGame(game)}
-              className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0d142f] transition-transform duration-200 hover:-translate-y-0.5 hover:border-sky-500/50 ${
+              className={`group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-emerald-900/60 bg-[#091c13] transition-transform duration-200 hover:-translate-y-0.5 hover:border-emerald-500/50 ${
                 !game.enabled ? 'opacity-50' : ''
               }`}
             >
@@ -168,9 +168,9 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
                   </p>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-slate-800/80 pt-3">
-                  <span className="font-mono text-xs text-sky-400">{game.rewardMultiplier}x Reward</span>
-                  <span className="text-xs font-semibold text-white group-hover:text-sky-300">
+                <div className="mt-4 flex items-center justify-between border-t border-emerald-900/60 pt-3">
+                  <span className="font-mono text-xs text-emerald-400">{game.rewardMultiplier}x Reward</span>
+                  <span className="text-xs font-semibold text-white group-hover:text-emerald-300">
                     {game.enabled ? 'Play Now →' : 'Disabled'}
                   </span>
                 </div>

@@ -12,6 +12,8 @@
 9. **Support Ticket Privacy & Moderation**: `/supportTickets/{ticketId}` is readable only by the ticket creator (`userId == request.auth.uid`) or verified admins (`isAdmin()`). Players cannot forge `adminReply` or reopen resolved tickets; only admins can post replies or change status to `in_progress`.
 10. **Immutable Shared Pool Bets**: `/livePoolBets/{betId}` contains zero PII, requires `userId == request.auth.uid` on create with bounded `stake` (`10..5000`) and valid `gameId`/`pick` enums, and forbids updates/deletes (`allow update, delete: if false`).
 11. **Bounded Room-Code Ludo Sync**: `/ludoRooms/{roomCode}` bounds `playerUids` (`size() <= 4`), validates `hostUid == request.auth.uid` on create, allows signed-in users to join only when `status == 'waiting'` and `playerUids.size() < maxPlayers`, allows only seated players to mutate turns/state while `status != 'completed'`, and forbids deletion.
+12. **Admin-Only UPI Receiving Configuration**: `/platformSettings/upiConfig` can be created or updated exclusively by verified admins (`isAdmin()`) with a valid UPI handle and bounded limits; signed-in players only have read access (`get`).
+13. **Tamper-Proof UPI Deposit & Withdrawal Requests**: `/paymentRequests/{requestId}` is readable only by the owning player (`userId == request.auth.uid`) or `isAdmin()`. Players can only create `'pending'` requests matching their own `uid` (deposit requires 6+ char UTR; withdrawal requires a valid UPI ID and deducts balance via negative `'withdrawal_hold'`). Only `isAdmin()` can transition a `'pending'` request to `'approved'` or `'rejected'`, locking terminal states against double credits or double refunds.
 
 ## 2. The "Dirty Dozen" Adversarial Payloads
 1. **Role Escalation on Signup**: `POST /users/{uid}` with `{"role": "super_admin", "status": "active", ...}` -> `PERMISSION_DENIED`.
@@ -29,4 +31,6 @@
 13. **Support Ticket Spoof / Cross-User Read**: User A attempts `CREATE /supportTickets/{id}` with `userId: userB` or `adminReply: "Refunded"`, or `LIST /supportTickets` without `userId == request.auth.uid` -> `PERMISSION_DENIED`.
 14. **Forged Pool Bet Identity / Stake**: User A attempts `CREATE /livePoolBets/{id}` with `userId: userB`, `stake: 999999`, or `UPDATE /livePoolBets/{id}` -> `PERMISSION_DENIED`.
 15. **Unauthorized Ludo Room State Hijack**: Non-seated user attempts `UPDATE /ludoRooms/{roomCode}` on an `'active'` or `'completed'` match, or overwrites `hostUid` -> `PERMISSION_DENIED`.
+16. **Self-Approved Deposit / Fake Deposit Credit**: Player attempts `CREATE /paymentRequests/{id}` with `status: "approved"`, `UPDATE /paymentRequests/{id}` to approve their own deposit, or `CREATE /coinTransactions/{txId}` with `type: "deposit_credit"` -> `PERMISSION_DENIED`.
+17. **Unauthorized Admin UPI Hijack**: Non-admin player attempts `UPDATE /platformSettings/upiConfig` to redirect deposits to their personal UPI ID -> `PERMISSION_DENIED`.
 

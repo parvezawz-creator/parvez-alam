@@ -1,517 +1,505 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Crown, Crosshair, RotateCw, Users } from 'lucide-react';
 import { MultiplayerRoomBar } from '../components/MultiplayerRoomBar.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
-import { computeDelta60, prepareCanvas2d } from '../lib/frameLoop.ts';
 import { soundFx } from '../lib/sound.ts';
-import type { SignedReceipt } from '../shared/types.ts';
-
-interface Puck {
-  id: string;
-  kind: 'white' | 'black' | 'queen' | 'striker';
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-  r: number;
-  pocketed: boolean;
-}
-
-const BOARD_SIZE = 460;
-const MARGIN = 28;
-const POCKETS = [
-  { x: MARGIN + 14, y: MARGIN + 14 },
-  { x: BOARD_SIZE - MARGIN - 14, y: MARGIN + 14 },
-  { x: MARGIN + 14, y: BOARD_SIZE - MARGIN - 14 },
-  { x: BOARD_SIZE - MARGIN - 14, y: BOARD_SIZE - MARGIN - 14 },
-];
-
-function createInitialPucks(): Puck[] {
-  const cx = BOARD_SIZE / 2;
-  const cy = BOARD_SIZE / 2;
-  const pucks: Puck[] = [{ id: 'queen', kind: 'queen', x: cx, y: cy, vx: 0, vy: 0, r: 10.5, pocketed: false }];
-
-  for (let i = 0; i < 6; i++) {
-    const a = (i * Math.PI) / 3;
-    pucks.push({
-      id: `in_${i}`,
-      kind: i % 2 === 0 ? 'white' : 'black',
-      x: cx + Math.cos(a) * 23,
-      y: cy + Math.sin(a) * 23,
-      vx: 0,
-      vy: 0,
-      r: 10.5,
-      pocketed: false,
-    });
-  }
-  for (let i = 0; i < 12; i++) {
-    const a = (i * Math.PI) / 6;
-    pucks.push({
-      id: `out_${i}`,
-      kind: i % 2 === 0 ? 'white' : 'black',
-      x: cx + Math.cos(a) * 45,
-      y: cy + Math.sin(a) * 45,
-      vx: 0,
-      vy: 0,
-      r: 10.5,
-      pocketed: false,
-    });
-  }
-  pucks.push({ id: 'striker', kind: 'striker', x: cx, y: BOARD_SIZE - 78, vx: 0, vy: 0, r: 14, pocketed: false });
-  return pucks;
-}
+import {
+  CARROM_BASELINE_MAX_X,
+  CARROM_BASELINE_MIN_X,
+  CARROM_BOARD_SIZE,
+  CARROM_COIN_R,
+  CARROM_POCKETS,
+  CARROM_POCKET_R,
+  CARROM_STRIKER_R,
+  CARROM_WALL,
+  createCarromSimBodies,
+  createInitialCarromState,
+  getCarromBaselineY,
+  isCarromStrikerValid,
+  stepCarromBodies,
+  type CarromPuck,
+  type CarromState,
+} from '../shared/carromEngine.ts';
 
 export function CarromGame({ entryFee }: { entryFee: number }) {
-  const { user, activeRoom, sendWs, apiFetch, applyServerReceipt } = usePlatform();
-  const isOnline = Boolean(activeRoom && activeRoom.gameId === 'carrom');
-
+  const { user, activeRoom, sendWs, showToast } = usePlatform();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const pucksRef = useRef<Puck[]>(createInitialPucks());
-  const dragRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
-  const movingRef = useRef(false);
-  const scoresRef = useRef({ p1: 0, p2: 0 });
 
-  const [strikerX, setStrikerX] = useState(BOARD_SIZE / 2);
-  const [scores, setScores] = useState({ p1: 0, p2: 0 });
-  const [turn, setTurn] = useState<0 | 1>(0);
-  const [queenOwner, setQueenOwner] = useState<string>('Unclaimed');
-  const [statusText, setStatusText] = useState('Position striker along baseline, then drag back on striker to shoot.');
-  const [winner, setWinner] = useState<string | null>(null);
+  const isCarromRoom = Boolean(activeRoom && activeRoom.gameId === 'carrom');
+  const room = isCarromRoom ? activeRoom! : null;
 
-  const envRef = useRef({
-    turn: 0 as 0 | 1,
-    isOnline,
-    activeRoom,
-    entryFee,
-    user,
-    apiFetch,
-    applyServerReceipt,
-    sendWs,
-  });
-  envRef.current = { turn, isOnline, activeRoom, entryFee, user, apiFetch, applyServerReceipt, sendWs };
+  const carrom: CarromState = useMemo(() => {
+    if (room?.gameState && Array.isArray((room.gameState as Partial<CarromState>).pucks)) {
+      return room.gameState as unknown as CarromState;
+    }
+    return createInitialCarromState();
+  }, [room]);
 
-  const resetBoard = useCallback(() => {
-    pucksRef.current = createInitialPucks();
-    movingRef.current = false;
-    scoresRef.current = { p1: 0, p2: 0 };
-    setStrikerX(BOARD_SIZE / 2);
-    setScores({ p1: 0, p2: 0 });
-    setTurn(0);
-    setQueenOwner('Unclaimed');
-    setWinner(null);
-    setStatusText('Fresh Carrom board ready. Your strike!');
-  }, []);
+  const myPlayer = room?.players.find((p) => p.uid === user?.uid);
+  const mySeat = myPlayer?.seat ?? 0;
+  const flipped = Boolean(room && mySeat === 1);
+  const isActive = room?.status === 'active';
+  const isMyTurn = isActive && mySeat === carrom.turnSeat && carrom.winnerSeat === null;
 
+  const [strikerX, setStrikerX] = useState(300);
+  const [aimDrag, setAimDrag] = useState<{ angle: number; power: number } | null>(null);
+  const [animatingShotId, setAnimatingShotId] = useState<string | null>(null);
+
+  const animPucksRef = useRef<CarromPuck[] | null>(null);
+  const animStrikerRef = useRef<{ x: number; y: number; visible: boolean } | null>(null);
+  const lastPlayedShotIdRef = useRef<string | null>(null);
+
+  // Trigger smooth 60fps replay when server sends a new shot
   useEffect(() => {
-    if (!isOnline || !activeRoom?.gameState?.pucks) return;
-    const gs = activeRoom.gameState as {
-      pucks?: Puck[];
-      scores?: { p1: number; p2: number };
-      statusText?: string;
+    const shot = carrom.lastShot;
+    if (!shot || shot.id === lastPlayedShotIdRef.current) return;
+    lastPlayedShotIdRef.current = shot.id;
+    setAnimatingShotId(shot.id);
+
+    const bodies = createCarromSimBodies(shot.prePucks, shot.seat, shot.strikerX, shot.angle, shot.power);
+    let raf = 0;
+
+    const tick = () => {
+      const stepRes = stepCarromBodies(bodies);
+      if (stepRes.pocketedNow.length > 0) {
+        soundFx.playCoin();
+      }
+      animPucksRef.current = bodies
+        .filter((b) => b.color !== 'striker')
+        .map((b) => ({
+          id: b.id,
+          color: b.color as CarromPuck['color'],
+          x: b.x,
+          y: b.y,
+          vx: 0,
+          vy: 0,
+          pocketed: b.pocketed,
+        }));
+      const st = bodies.find((b) => b.color === 'striker');
+      animStrikerRef.current = st ? { x: st.x, y: st.y, visible: !st.pocketed } : null;
+
+      if (stepRes.anyMoving) {
+        raf = requestAnimationFrame(tick);
+      } else {
+        animPucksRef.current = null;
+        animStrikerRef.current = null;
+        setAnimatingShotId(null);
+      }
     };
-    if (gs.pucks) pucksRef.current = gs.pucks;
-    if (gs.scores) {
-      scoresRef.current = gs.scores;
-      setScores(gs.scores);
-    }
-    if (gs.statusText) setStatusText(gs.statusText);
-    setTurn(activeRoom.turnSeat === 0 ? 0 : 1);
-  }, [isOnline, activeRoom]);
+    soundFx.playClick();
+    raf = requestAnimationFrame(tick);
 
-  useEffect(() => {
-    if (movingRef.current) return;
-    const striker = pucksRef.current.find((p) => p.kind === 'striker');
-    if (striker) {
-      striker.x = strikerX;
-      striker.y = turn === 0 ? BOARD_SIZE - 78 : 78;
-      striker.pocketed = false;
-    }
-  }, [strikerX, turn]);
+    return () => cancelAnimationFrame(raf);
+  }, [carrom.lastShot]);
 
-  // Persistent uninterrupted 120Hz+ rAF physics + HiDPI desynchronized render loop
+  const activeSeat = carrom.turnSeat;
+  const activeBaselineY = getCarromBaselineY(activeSeat);
+  const validPlacement = isCarromStrikerValid(carrom.pucks, mySeat, strikerX);
+
+  // Canvas rendering loop
   useEffect(() => {
     let raf = 0;
-    let lastTime = performance.now();
+    const draw = () => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
 
-    const step = (now: number) => {
-      const dt = computeDelta60(now, lastTime);
-      lastTime = now;
+      ctx.save();
+      ctx.clearRect(0, 0, CARROM_BOARD_SIZE, CARROM_BOARD_SIZE);
 
-      const env = envRef.current;
-      const pucks = pucksRef.current;
-      let anyMoving = false;
-      const pocketedThisFrame: Puck[] = [];
-
-      const SUBSTEPS = 2;
-      const subDt = dt / SUBSTEPS;
-      const friction = Math.pow(0.976, subDt);
-
-      for (let s = 0; s < SUBSTEPS; s++) {
-        for (const p of pucks) {
-          if (p.pocketed) continue;
-          p.x += p.vx * subDt;
-          p.y += p.vy * subDt;
-          p.vx *= friction;
-          p.vy *= friction;
-
-          if (Math.hypot(p.vx, p.vy) < 0.14) {
-            p.vx = 0;
-            p.vy = 0;
-          } else {
-            anyMoving = true;
-          }
-
-          if (p.x - p.r < MARGIN) {
-            p.x = MARGIN + p.r;
-            p.vx = Math.abs(p.vx) * 0.86;
-          } else if (p.x + p.r > BOARD_SIZE - MARGIN) {
-            p.x = BOARD_SIZE - MARGIN - p.r;
-            p.vx = -Math.abs(p.vx) * 0.86;
-          }
-          if (p.y - p.r < MARGIN) {
-            p.y = MARGIN + p.r;
-            p.vy = Math.abs(p.vy) * 0.86;
-          } else if (p.y + p.r > BOARD_SIZE - MARGIN) {
-            p.y = BOARD_SIZE - MARGIN - p.r;
-            p.vy = -Math.abs(p.vy) * 0.86;
-          }
-
-          for (const pk of POCKETS) {
-            if (Math.hypot(p.x - pk.x, p.y - pk.y) < 17) {
-              p.pocketed = true;
-              p.vx = 0;
-              p.vy = 0;
-              pocketedThisFrame.push(p);
-              break;
-            }
-          }
-        }
-
-        for (let i = 0; i < pucks.length; i++) {
-          const a = pucks[i];
-          if (a.pocketed) continue;
-          for (let j = i + 1; j < pucks.length; j++) {
-            const b = pucks[j];
-            if (b.pocketed) continue;
-            const dx = b.x - a.x;
-            const dy = b.y - a.y;
-            const dist = Math.hypot(dx, dy);
-            const minDist = a.r + b.r;
-            if (dist > 0 && dist < minDist) {
-              const nx = dx / dist;
-              const ny = dy / dist;
-              const overlap = minDist - dist;
-              a.x -= nx * (overlap / 2);
-              a.y -= ny * (overlap / 2);
-              b.x += nx * (overlap / 2);
-              b.y += ny * (overlap / 2);
-
-              const dvx = a.vx - b.vx;
-              const dvy = a.vy - b.vy;
-              const impact = dvx * nx + dvy * ny;
-              if (impact > 0) {
-                a.vx -= impact * nx * 0.93;
-                a.vy -= impact * ny * 0.93;
-                b.vx += impact * nx * 0.93;
-                b.vy += impact * ny * 0.93;
-              }
-            }
-          }
-        }
+      if (flipped) {
+        ctx.translate(CARROM_BOARD_SIZE, CARROM_BOARD_SIZE);
+        ctx.rotate(Math.PI);
       }
 
-      if (pocketedThisFrame.length > 0) {
-        soundFx.playCapture();
-        let d1 = 0;
-        let d2 = 0;
-        for (const pk of pocketedThisFrame) {
-          if (pk.kind === 'white') d1 += 10;
-          else if (pk.kind === 'black') d2 += 10;
-          else if (pk.kind === 'queen') {
-            if (env.turn === 0) d1 += 50;
-            else d2 += 50;
-            setQueenOwner(env.turn === 0 ? 'Player 1 (+50)' : 'Opponent (+50)');
-          } else if (pk.kind === 'striker') {
-            if (env.turn === 0) d1 -= 10;
-            else d2 -= 10;
-          }
-        }
-        const nextScores = {
-          p1: Math.max(0, scoresRef.current.p1 + d1),
-          p2: Math.max(0, scoresRef.current.p2 + d2),
-        };
-        scoresRef.current = nextScores;
-        setScores(nextScores);
-      }
+      // Outer teak wooden border
+      ctx.fillStyle = '#4c2411';
+      ctx.fillRect(0, 0, CARROM_BOARD_SIZE, CARROM_BOARD_SIZE);
+      ctx.strokeStyle = '#10b981';
+      ctx.lineWidth = 3;
+      ctx.strokeRect(1.5, 1.5, CARROM_BOARD_SIZE - 3, CARROM_BOARD_SIZE - 3);
 
-      if (movingRef.current && !anyMoving) {
-        movingRef.current = false;
-        const striker = pucks.find((p) => p.kind === 'striker');
-        if (striker) {
-          striker.pocketed = false;
-          striker.x = BOARD_SIZE / 2;
-          striker.y = env.turn === 0 ? 78 : BOARD_SIZE - 78;
-        }
-        const remainingCoins = pucks.filter((p) => (p.kind === 'white' || p.kind === 'black') && !p.pocketed);
-        if (remainingCoins.length === 0) {
-          setWinner('Match Complete');
-          const finalScores = scoresRef.current;
-          if (env.user) {
-            void env
-              .apiFetch<{ receipt: SignedReceipt }>('/api/match/settle', {
-                method: 'POST',
-                body: JSON.stringify({
-                  gameId: 'carrom',
-                  won: finalScores.p1 >= finalScores.p2,
-                  entryFee: env.isOnline ? env.entryFee : 0,
-                  summary: `Carrom Striker finished (${finalScores.p1} - ${finalScores.p2})`,
-                }),
-              })
-              .then((res) =>
-                env.applyServerReceipt(
-                  res.receipt,
-                  env.isOnline ? 'multiplayer' : 'practice',
-                  env.activeRoom?.roomCode || 'PRACTICE'
-                )
-              )
-              .catch(() => {});
-          }
-        } else {
-          const nextT = env.turn === 0 ? 1 : 0;
-          setTurn(nextT);
-          setStatusText(nextT === 0 ? 'Your turn to strike!' : env.isOnline ? 'Opponent turn' : 'Arena Bot aiming...');
-          if (env.isOnline && env.activeRoom) {
-            env.sendWs('room:sync_state', {
-              roomCode: env.activeRoom.roomCode,
-              nextTurnSeat: nextT,
-              gameState: { pucks: pucksRef.current, scores: scoresRef.current, statusText: 'Shot resolved' },
-            });
-          }
-        }
-      }
+      // Playable wood surface
+      const pad = CARROM_WALL;
+      const playSize = CARROM_BOARD_SIZE - pad * 2;
+      ctx.fillStyle = '#f3e1bd';
+      ctx.fillRect(pad, pad, playSize, playSize);
+      ctx.strokeStyle = '#78350f';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(pad, pad, playSize, playSize);
 
-      const ctx = prepareCanvas2d(canvasRef.current, BOARD_SIZE, BOARD_SIZE, true);
-      if (ctx) {
-        ctx.fillStyle = '#3e2723';
-        ctx.fillRect(0, 0, BOARD_SIZE, BOARD_SIZE);
-        ctx.strokeStyle = '#5d4037';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(4, 4, BOARD_SIZE - 8, BOARD_SIZE - 8);
+      // Center decorative star circle
+      ctx.save();
+      ctx.translate(300, 300);
+      ctx.beginPath();
+      ctx.arc(0, 0, 74, 0, Math.PI * 2);
+      ctx.strokeStyle = 'rgba(180, 83, 9, 0.45)';
+      ctx.lineWidth = 2;
+      ctx.stroke();
 
-        ctx.fillStyle = '#ecd8b1';
-        ctx.fillRect(MARGIN, MARGIN, BOARD_SIZE - MARGIN * 2, BOARD_SIZE - MARGIN * 2);
+      ctx.beginPath();
+      ctx.arc(0, 0, 18, 0, Math.PI * 2);
+      ctx.fillStyle = 'rgba(220, 38, 38, 0.2)';
+      ctx.fill();
+      ctx.strokeStyle = '#b91c1c';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
 
-        ctx.strokeStyle = '#991b1b';
-        ctx.lineWidth = 1.5;
+      for (let i = 0; i < 8; i++) {
+        ctx.rotate(Math.PI / 4);
         ctx.beginPath();
-        ctx.arc(BOARD_SIZE / 2, BOARD_SIZE / 2, 54, 0, Math.PI * 2);
-        ctx.stroke();
+        ctx.moveTo(0, -18);
+        ctx.lineTo(7, -64);
+        ctx.lineTo(0, -74);
+        ctx.lineTo(-7, -64);
+        ctx.closePath();
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(16, 185, 129, 0.25)' : 'rgba(180, 83, 9, 0.25)';
+        ctx.fill();
+      }
+      ctx.restore();
+
+      // Baselines (Top & Bottom + Left/Right decorative lines)
+      const drawBaseline = (y: number, highlight: boolean) => {
+        ctx.strokeStyle = highlight ? '#059669' : 'rgba(120, 53, 15, 0.55)';
+        ctx.lineWidth = highlight ? 2.4 : 1.6;
         ctx.beginPath();
-        ctx.arc(BOARD_SIZE / 2, BOARD_SIZE / 2, 16, 0, Math.PI * 2);
+        ctx.moveTo(CARROM_BASELINE_MIN_X, y - 13);
+        ctx.lineTo(CARROM_BASELINE_MAX_X, y - 13);
+        ctx.moveTo(CARROM_BASELINE_MIN_X, y + 13);
+        ctx.lineTo(CARROM_BASELINE_MAX_X, y + 13);
         ctx.stroke();
+        for (const endX of [CARROM_BASELINE_MIN_X, CARROM_BASELINE_MAX_X]) {
+          ctx.beginPath();
+          ctx.arc(endX, y, 13, 0, Math.PI * 2);
+          ctx.fillStyle = '#dc2626';
+          ctx.fill();
+          ctx.strokeStyle = '#7f1d1d';
+          ctx.stroke();
+        }
+      };
+      drawBaseline(486, activeSeat === 0 && !animatingShotId);
+      drawBaseline(114, activeSeat === 1 && !animatingShotId);
 
-        ctx.strokeStyle = '#7c2d12';
-        ctx.strokeRect(86, 70, BOARD_SIZE - 172, 16);
-        ctx.strokeRect(86, BOARD_SIZE - 86, BOARD_SIZE - 172, 16);
+      // Foul diagonal arrows toward corner pockets
+      ctx.strokeStyle = 'rgba(120, 53, 15, 0.45)';
+      ctx.lineWidth = 1.6;
+      for (const [sx, sy, ex, ey] of [
+        [155, 155, 86, 86],
+        [445, 155, 514, 86],
+        [155, 445, 86, 514],
+        [445, 445, 514, 514],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(sx, sy);
+        ctx.lineTo(ex, ey);
+        ctx.stroke();
+      }
 
-        for (const pk of POCKETS) {
+      // Corner Pockets
+      for (const p of CARROM_POCKETS) {
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, CARROM_POCKET_R, 0, Math.PI * 2);
+        ctx.fillStyle = '#090d16';
+        ctx.fill();
+        ctx.strokeStyle = '#10b981';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+
+      // Draw Carrom Pucks
+      const pucksToDraw = animPucksRef.current || carrom.pucks;
+      for (const p of pucksToDraw) {
+        if (p.pocketed) continue;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, CARROM_COIN_R, 0, Math.PI * 2);
+        if (p.color === 'white') {
+          ctx.fillStyle = '#fffbeb';
+          ctx.strokeStyle = '#b45309';
+        } else if (p.color === 'black') {
           ctx.fillStyle = '#1e293b';
-          ctx.beginPath();
-          ctx.arc(pk.x, pk.y, 19, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.fillStyle = '#060918';
-          ctx.beginPath();
-          ctx.arc(pk.x, pk.y, 16.5, 0, Math.PI * 2);
-          ctx.fill();
+          ctx.strokeStyle = '#64748b';
+        } else {
+          ctx.fillStyle = '#e11d48';
+          ctx.strokeStyle = '#fda4af';
         }
+        ctx.fill();
+        ctx.lineWidth = 2;
+        ctx.stroke();
 
-        const striker = pucks.find((p) => p.kind === 'striker');
-        if (dragRef.current.active && striker && !movingRef.current) {
-          const dx = striker.x - dragRef.current.x;
-          const dy = striker.y - dragRef.current.y;
-          const pullDist = Math.hypot(dx, dy);
-          const powerPct = Math.min(1, pullDist / 72);
-
-          ctx.strokeStyle = `rgba(56, 189, 248, ${0.4 + powerPct * 0.5})`;
-          ctx.lineWidth = 2;
-          ctx.beginPath();
-          ctx.arc(striker.x, striker.y, striker.r + 6 + powerPct * 10, 0, Math.PI * 2);
-          ctx.stroke();
-
-          ctx.strokeStyle = '#0284c7';
-          ctx.lineWidth = 2.5;
-          ctx.setLineDash([6, 4]);
-          ctx.beginPath();
-          ctx.moveTo(striker.x, striker.y);
-          ctx.lineTo(striker.x + dx * 2.1, striker.y + dy * 2.1);
-          ctx.stroke();
-          ctx.setLineDash([]);
-        }
-
-        for (const p of pucks) {
-          if (p.pocketed) continue;
-          ctx.fillStyle = 'rgba(0,0,0,0.22)';
-          ctx.beginPath();
-          ctx.arc(p.x + 1.5, p.y + 2, p.r, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
-          ctx.fillStyle =
-            p.kind === 'white'
-              ? '#f8fafc'
-              : p.kind === 'black'
-                ? '#1e293b'
-                : p.kind === 'queen'
-                  ? '#dc2626'
-                  : '#f59e0b';
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = p.kind === 'striker' ? '#38bdf8' : '#475569';
-          ctx.stroke();
-
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.r * 0.52, 0, Math.PI * 2);
-          ctx.lineWidth = 1;
-          ctx.strokeStyle =
-            p.kind === 'white'
-              ? 'rgba(148,163,184,0.65)'
-              : p.kind === 'striker'
-                ? 'rgba(255,255,255,0.6)'
-                : 'rgba(255,255,255,0.25)';
-          ctx.stroke();
-        }
+        // Inner ring detail
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, CARROM_COIN_R * 0.56, 0, Math.PI * 2);
+        ctx.strokeStyle = p.color === 'white' ? 'rgba(180,83,9,0.45)' : 'rgba(255,255,255,0.28)';
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
       }
 
-      raf = requestAnimationFrame(step);
+      // Draw Striker & Aim Slingshot
+      const animSt = animStrikerRef.current;
+      const sx = animSt ? animSt.x : isMyTurn ? strikerX : 300;
+      const sy = animSt ? animSt.y : activeBaselineY;
+      const showStriker = animSt ? animSt.visible : carrom.winnerSeat === null;
+
+      if (showStriker) {
+        if (aimDrag && isMyTurn && !animatingShotId) {
+          // Dotted forward aim path
+          ctx.save();
+          ctx.setLineDash([7, 7]);
+          ctx.strokeStyle = '#059669';
+          ctx.lineWidth = 2.5;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx + Math.cos(aimDrag.angle) * (130 + aimDrag.power * 210), sy + Math.sin(aimDrag.angle) * (130 + aimDrag.power * 210));
+          ctx.stroke();
+          ctx.restore();
+
+          // Power pull ring
+          ctx.beginPath();
+          ctx.arc(sx, sy, CARROM_STRIKER_R + aimDrag.power * 52, 0, Math.PI * 2);
+          ctx.strokeStyle = aimDrag.power > 0.7 ? '#f59e0b' : '#10b981';
+          ctx.lineWidth = 2;
+          ctx.stroke();
+        }
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, CARROM_STRIKER_R, 0, Math.PI * 2);
+        ctx.fillStyle = isMyTurn && !validPlacement && !animatingShotId ? '#fca5a5' : '#10b981';
+        ctx.fill();
+        ctx.strokeStyle = isMyTurn && !validPlacement && !animatingShotId ? '#dc2626' : '#ecfdf5';
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+
+        ctx.beginPath();
+        ctx.arc(sx, sy, CARROM_STRIKER_R * 0.48, 0, Math.PI * 2);
+        ctx.fillStyle = '#fbbf24';
+        ctx.fill();
+      }
+
+      ctx.restore();
+      raf = requestAnimationFrame(draw);
     };
-    raf = requestAnimationFrame(step);
+
+    raf = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(raf);
-  }, []);
+  }, [carrom, flipped, isMyTurn, strikerX, activeBaselineY, activeSeat, aimDrag, animatingShotId, validPlacement]);
 
-  // Bot strike in practice mode
-  useEffect(() => {
-    if (isOnline || winner || turn !== 1 || movingRef.current) return;
-    const timer = setTimeout(() => {
-      const striker = pucksRef.current.find((p) => p.kind === 'striker');
-      const target = pucksRef.current.find((p) => (p.kind === 'black' || p.kind === 'white') && !p.pocketed);
-      if (!striker || !target) return;
-      striker.x = BOARD_SIZE / 2 + (Math.random() * 80 - 40);
-      striker.y = 78;
-      const dx = target.x - striker.x;
-      const dy = target.y - striker.y;
-      const len = Math.max(1, Math.hypot(dx, dy));
-      const power = 16 + Math.random() * 5;
-      striker.vx = (dx / len) * power;
-      striker.vy = (dy / len) * power;
-      movingRef.current = true;
-      soundFx.playMove();
-    }, 240);
-    return () => clearTimeout(timer);
-  }, [isOnline, winner, turn]);
-
-  const getPointerPos = (clientX: number, clientY: number) => {
-    const rect = canvasRef.current?.getBoundingClientRect();
-    if (!rect) return { x: 0, y: 0 };
-    return {
-      x: ((clientX - rect.left) / rect.width) * BOARD_SIZE,
-      y: ((clientY - rect.top) / rect.height) * BOARD_SIZE,
-    };
+  const toCanonicalPoint = (clientX: number, clientY: number): { x: number; y: number } => {
+    const canvas = canvasRef.current;
+    if (!canvas) return { x: 300, y: 300 };
+    const rect = canvas.getBoundingClientRect();
+    let x = ((clientX - rect.left) / rect.width) * CARROM_BOARD_SIZE;
+    let y = ((clientY - rect.top) / rect.height) * CARROM_BOARD_SIZE;
+    if (flipped) {
+      x = CARROM_BOARD_SIZE - x;
+      y = CARROM_BOARD_SIZE - y;
+    }
+    return { x, y };
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (movingRef.current || winner) return;
-    if (!isOnline && turn !== 0) return;
-    const pos = getPointerPos(e.clientX, e.clientY);
-    const striker = pucksRef.current.find((p) => p.kind === 'striker');
-    if (striker && Math.hypot(pos.x - striker.x, pos.y - striker.y) < 38) {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-      dragRef.current = { active: true, x: pos.x, y: pos.y };
+    if (!room) {
+      showToast('Create or join a coin room code to play Carrom.', 'info');
+      return;
+    }
+    if (!isMyTurn || animatingShotId) return;
+    if (!validPlacement) {
+      showToast('Move the striker slider to an unobstructed spot on your baseline.', 'error');
+      return;
+    }
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const pt = toCanonicalPoint(e.clientX, e.clientY);
+    const dx = pt.x - strikerX;
+    const dy = pt.y - getCarromBaselineY(mySeat);
+    const dist = Math.hypot(dx, dy);
+    if (dist <= 95) {
+      setAimDrag({
+        angle: mySeat === 0 ? -Math.PI / 2 : Math.PI / 2,
+        power: 0.35,
+      });
     }
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!dragRef.current.active) return;
-    const pos = getPointerPos(e.clientX, e.clientY);
-    dragRef.current.x = pos.x;
-    dragRef.current.y = pos.y;
+    if (!aimDrag || !isMyTurn || animatingShotId) return;
+    const pt = toCanonicalPoint(e.clientX, e.clientY);
+    const sy = getCarromBaselineY(mySeat);
+    // Slingshot: pulling back aims forward (opposite of drag vector)
+    const pullDx = strikerX - pt.x;
+    const pullDy = sy - pt.y;
+    const dist = Math.hypot(pullDx, pullDy);
+    if (dist < 10) return;
+    const angle = Math.atan2(pullDy, pullDx);
+    const power = Math.max(0.12, Math.min(1.0, dist / 120));
+    setAimDrag({ angle, power });
   };
 
-  const handlePointerUp = () => {
-    if (!dragRef.current.active) return;
-    dragRef.current.active = false;
-    const striker = pucksRef.current.find((p) => p.kind === 'striker');
-    if (!striker) return;
-    const dx = striker.x - dragRef.current.x;
-    const dy = striker.y - dragRef.current.y;
-    const dist = Math.hypot(dx, dy);
-    if (dist < 8) return;
-    const scale = Math.min(25, dist * 0.35) / dist;
-    striker.vx = dx * scale;
-    striker.vy = dy * scale;
-    movingRef.current = true;
-    soundFx.playMove();
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!aimDrag || !room || !isMyTurn || animatingShotId) {
+      setAimDrag(null);
+      return;
+    }
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    const shot = aimDrag;
+    setAimDrag(null);
+    sendWs('carrom:shoot', {
+      roomCode: room.roomCode,
+      strikerX,
+      angle: shot.angle,
+      power: shot.power,
+    });
   };
+
+  const whiteLeft = carrom.pucks.filter((p) => p.color === 'white' && !p.pocketed).length;
+  const blackLeft = carrom.pucks.filter((p) => p.color === 'black' && !p.pocketed).length;
 
   return (
     <div>
-      <MultiplayerRoomBar gameId="carrom" entryFee={entryFee} onPracticeStart={resetBoard} />
+      <MultiplayerRoomBar
+        gameId="carrom"
+        entryFee={entryFee}
+        playerCount={2}
+        stakeOptions={[25, 50, 100, 250, 500]}
+        allowPractice={false}
+        requireCoins={true}
+      />
 
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,480px)_1fr]">
-        <div className="rounded-xl border border-slate-800 bg-[#0b1128] p-3">
+      {!room && (
+        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/60 bg-[#091c13] px-4 py-3 text-xs text-slate-300">
+          <span>
+            <strong className="text-emerald-300">Real Player vs Player Carrom:</strong> Slide striker on your baseline, drag back from striker to aim &amp; release to shoot. No bots!
+          </span>
+          <span className="font-mono text-amber-300">90% Pot Winner</span>
+        </div>
+      )}
+
+      <div className="flex flex-col items-start gap-6 lg:flex-row">
+        {/* Square Carrom Canvas */}
+        <div className="w-full max-w-[540px] shrink-0 space-y-3 rounded-2xl border border-emerald-900/60 bg-[#091c13] p-3.5 shadow-xl">
           <canvas
             ref={canvasRef}
-            width={BOARD_SIZE}
-            height={BOARD_SIZE}
+            width={CARROM_BOARD_SIZE}
+            height={CARROM_BOARD_SIZE}
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            onPointerCancel={handlePointerUp}
-            className="mx-auto aspect-square w-full max-w-[460px] touch-none rounded-lg"
+            className="aspect-square w-full touch-none cursor-crosshair rounded-xl"
           />
-          <div className="mt-3 px-2">
-            <label className="flex items-center justify-between text-xs text-slate-400">
-              <span>Striker Baseline Position</span>
-              <span className="font-mono text-sky-400">{Math.round(strikerX)}px</span>
-            </label>
+
+          {/* Striker Baseline Slider */}
+          <div className="rounded-xl border border-emerald-900/60 bg-[#05120c] px-4 py-3">
+            <div className="flex items-center justify-between text-xs">
+              <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
+                <Crosshair className="h-3.5 w-3.5" />
+                Position Striker on Baseline
+              </span>
+              <span className={`font-mono text-[11px] ${validPlacement ? 'text-emerald-400' : 'text-rose-400'}`}>
+                {validPlacement ? 'Clear Spot' : 'Blocked by Coin'}
+              </span>
+            </div>
             <input
               type="range"
-              min={105}
-              max={BOARD_SIZE - 105}
-              value={strikerX}
-              onChange={(e) => setStrikerX(Number(e.target.value))}
-              className="mt-1.5 w-full accent-sky-400"
+              min={CARROM_BASELINE_MIN_X}
+              max={CARROM_BASELINE_MAX_X}
+              value={flipped ? CARROM_BOARD_SIZE - strikerX : strikerX}
+              disabled={!isMyTurn || Boolean(animatingShotId)}
+              onChange={(e) => {
+                const raw = Number(e.target.value);
+                setStrikerX(flipped ? CARROM_BOARD_SIZE - raw : raw);
+              }}
+              className="mt-2 w-full accent-emerald-400 disabled:opacity-40"
             />
           </div>
         </div>
 
-        <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] p-5">
-          <div>
-            <h3 className="font-display text-lg font-semibold text-white">Carrom Striker Arena</h3>
-            <p className="mt-1.5 text-sm text-slate-300">{statusText}</p>
-            <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-lg border border-slate-800 bg-[#080d22] p-3">
-                <p className="text-xs text-slate-400">Your Score (White)</p>
-                <p className="mt-1 font-mono text-2xl font-bold text-white">{scores.p1}</p>
+        {/* Match HUD */}
+        <div className="w-full flex-1 space-y-4">
+          <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Users className="h-4 w-4 text-emerald-400" />
+                <span className="font-display text-sm font-bold text-white">
+                  {room ? `Room ${room.roomCode}` : 'Carrom Table'}
+                </span>
               </div>
-              <div className="rounded-lg border border-slate-800 bg-[#080d22] p-3">
-                <p className="text-xs text-slate-400">Opponent (Black)</p>
-                <p className="mt-1 font-mono text-2xl font-bold text-amber-300">{scores.p2}</p>
-              </div>
+              <span
+                className={`rounded-md px-2.5 py-1 font-mono text-xs font-semibold ${
+                  carrom.winnerSeat !== null
+                    ? 'bg-amber-400/20 text-amber-300'
+                    : isMyTurn
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-[#05120c] text-slate-300'
+                }`}
+              >
+                {carrom.winnerSeat !== null
+                  ? 'MATCH FINISHED'
+                  : animatingShotId
+                    ? 'STRIKER IN MOTION'
+                    : isMyTurn
+                      ? 'YOUR SHOT'
+                      : room?.status === 'waiting'
+                        ? 'WAITING FOR OPPONENT'
+                        : 'OPPONENT TURN'}
+              </span>
             </div>
-            <div className="mt-3 rounded-lg border border-slate-800 bg-[#080d22] px-3 py-2 text-xs text-slate-300">
-              Red Queen Status: <span className="font-semibold text-rose-400">{queenOwner}</span>
-            </div>
-          </div>
 
-          <button
-            type="button"
-            onClick={resetBoard}
-            className="inline-flex items-center justify-center gap-2 rounded-lg border border-slate-700 bg-slate-800 px-4 py-2.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-          >
-            <RotateCcw className="h-3.5 w-3.5" /> Reset Carrom Board
-          </button>
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {[0, 1].map((seatIdx) => {
+                const p = room?.players[seatIdx];
+                const isTurn = isActive && carrom.turnSeat === seatIdx && carrom.winnerSeat === null;
+                const coinLabel = seatIdx === 0 ? 'White Coins' : 'Black Coins';
+                const remaining = seatIdx === 0 ? whiteLeft : blackLeft;
+                return (
+                  <div
+                    key={seatIdx}
+                    className={`rounded-lg border p-3.5 text-xs ${
+                      isTurn ? 'border-emerald-400 bg-emerald-500/10' : 'border-emerald-900/60 bg-[#05120c]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-white">
+                        {p ? p.displayName : `Seat ${seatIdx + 1}`}
+                        {p?.uid === user?.uid ? ' (You)' : ''}
+                      </span>
+                      {carrom.winnerSeat === seatIdx && <Crown className="h-4 w-4 text-amber-300" />}
+                    </div>
+                    <p className="mt-1 text-slate-400">{coinLabel} · {9 - remaining}/9 pocketed</p>
+                    <p className="mt-1 font-mono font-bold text-amber-300">Score: {carrom.scores[seatIdx]}</p>
+                  </div>
+                );
+              })}
+            </div>
+
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-900/60 bg-[#05120c] px-3 py-2 text-xs">
+              <span className="text-slate-200">{carrom.lastEvent}</span>
+              <span className="font-mono text-rose-300">
+                Queen: {carrom.queenStatus.replace('_', ' ')}
+              </span>
+            </div>
+
+            {isMyTurn && validPlacement && !animatingShotId && (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-emerald-900/60 pt-3 text-xs text-slate-300">
+                <span>Drag back from the green Striker to aim &amp; shoot, or quick-shoot straight ahead:</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!room) return;
+                    sendWs('carrom:shoot', {
+                      roomCode: room.roomCode,
+                      strikerX,
+                      angle: mySeat === 0 ? -Math.PI / 2 : Math.PI / 2,
+                      power: 0.85,
+                    });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400"
+                >
+                  <RotateCw className="h-3.5 w-3.5" /> Quick Straight Shot
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       </div>
     </div>

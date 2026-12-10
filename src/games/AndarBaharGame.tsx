@@ -374,8 +374,8 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
   return (
     <div className="space-y-4">
       {/* Mode Switch Header */}
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0d142f] px-4 py-3">
-        <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#070b1e] p-1 text-xs font-semibold">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-900/60 bg-[#091c13] px-4 py-3">
+        <div className="flex items-center gap-1 rounded-lg border border-emerald-900/60 bg-[#05120c] p-1 text-xs font-semibold">
           <button
             type="button"
             onClick={() => {
@@ -386,7 +386,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
               setResultInfo(null);
             }}
             className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors ${
-              tableMode === 'live_pool' ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'
+              tableMode === 'live_pool' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
             }`}
           >
             <Users className="h-3.5 w-3.5" />
@@ -412,11 +412,11 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
         {tableMode === 'live_pool' && andarBaharRound && (
           <div className="flex items-center gap-3 font-mono text-xs tabular-nums">
             <span className="text-slate-400">Round {andarBaharRound.roundId}</span>
-            <span className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-[#070b1e] px-3 py-1 font-bold text-white">
+            <span className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-1 font-bold text-white">
               {isLiveLocked ? (
                 <Lock className="h-3.5 w-3.5 text-amber-400" />
               ) : (
-                <Timer className="h-3.5 w-3.5 text-sky-400" />
+                <Timer className="h-3.5 w-3.5 text-emerald-400" />
               )}
               {andarBaharRound.secondsLeft}s · {isLiveLocked ? 'Locked' : 'Open'}
             </span>
@@ -431,7 +431,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
             <div className="mb-4 h-1.5 w-full overflow-hidden rounded-full bg-black/40">
               <div
                 ref={roundBarRef}
-                className={`gpu-bar h-full w-full ${isLiveLocked ? 'bg-amber-400' : 'bg-sky-400'}`}
+                className={`gpu-bar h-full w-full ${isLiveLocked ? 'bg-amber-400' : 'bg-emerald-400'}`}
               />
             </div>
           )}
@@ -463,7 +463,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                 resultInfo?.winningSide === 'andar'
                   ? 'border-amber-400 bg-amber-500/15'
                   : pick === 'andar'
-                    ? 'border-sky-400/70 bg-sky-500/10'
+                    ? 'border-emerald-400/70 bg-emerald-500/10'
                     : 'border-emerald-800/70 bg-black/20'
               }`}
             >
@@ -559,7 +559,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
         </div>
 
         {/* Side Picker & Stake Control Panel */}
-        <div className="flex flex-col justify-between gap-5 rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+        <div className="flex flex-col justify-between gap-5 rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
           <div className="space-y-5">
             <div>
               <h3 className="font-display text-lg font-bold text-white">Place Your Call</h3>
@@ -578,8 +578,8 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                 onClick={() => setPick('andar')}
                 className={`gpu-smooth rounded-xl border py-3.5 text-center font-display text-sm font-bold transition-all active:scale-95 ${
                   pick === 'andar'
-                    ? 'border-sky-400 bg-sky-500 text-slate-950 shadow-lg'
-                    : 'border-slate-700 bg-[#080d22] text-slate-200 hover:border-sky-500/50'
+                    ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow-lg'
+                    : 'border-emerald-800/60 bg-[#06150e] text-slate-200 hover:border-emerald-500/50'
                 }`}
               >
                 ANDAR
@@ -591,7 +591,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                 className={`gpu-smooth rounded-xl border py-3.5 text-center font-display text-sm font-bold transition-all active:scale-95 ${
                   pick === 'bahar'
                     ? 'border-rose-400 bg-rose-500 text-white shadow-lg'
-                    : 'border-slate-700 bg-[#080d22] text-slate-200 hover:border-rose-500/50'
+                    : 'border-emerald-800/60 bg-[#06150e] text-slate-200 hover:border-rose-500/50'
                 }`}
               >
                 BAHAR
@@ -619,7 +619,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                     className={`rounded-lg border py-2 font-mono text-xs font-semibold tabular-nums transition-colors ${
                       stake === amt
                         ? 'border-amber-400 bg-amber-400/20 text-amber-200'
-                        : 'border-slate-800 bg-[#080d22] text-slate-300 hover:border-slate-600'
+                        : 'border-emerald-900/60 bg-[#06150e] text-slate-300 hover:border-slate-600'
                     }`}
                   >
                     {amt === 0 ? 'Free' : amt}
@@ -639,7 +639,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                           key={item.roundId}
                           className={`rounded-md border px-2 py-1 font-mono text-[11px] font-bold ${
                             item.winningSide === 'andar'
-                              ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                               : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
                           }`}
                         >
@@ -652,7 +652,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                           key={idx}
                           className={`rounded-md border px-2 py-1 font-mono text-[11px] font-bold ${
                             item.side === 'andar'
-                              ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                               : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
                           }`}
                         >
@@ -664,7 +664,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
             ) : null}
           </div>
 
-          <div className="space-y-2.5 border-t border-slate-800 pt-4">
+          <div className="space-y-2.5 border-t border-emerald-900/60 pt-4">
             {tableMode === 'live_pool' ? (
               <button
                 type="button"
@@ -701,7 +701,7 @@ export function AndarBaharGame({ entryFee }: { entryFee: number }) {
                   setVisibleCount(0);
                   setResultInfo(null);
                 }}
-                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/70 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-800/60 bg-slate-800/70 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-800"
               >
                 <RotateCcw className="h-3.5 w-3.5" /> Clear Table
               </button>

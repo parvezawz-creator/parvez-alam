@@ -86,7 +86,7 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
     const trail: Array<{ x: number; y: number }> = [];
 
     const bricks: Array<{ x: number; y: number; w: number; h: number; alive: boolean; color: string }> = [];
-    const palette = ['#38bdf8', '#8b5cf6', '#f59e0b', '#10b981'];
+    const palette = ['#10b981', '#34d399', '#fbbf24', '#22c55e'];
     for (let row = 0; row < 4; row++) {
       for (let col = 0; col < 8; col++) {
         bricks.push({
@@ -175,7 +175,7 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
           const hitPos = (bx - (px + paddleW / 2)) / (paddleW / 2);
           vx = hitPos * 5.4;
           vy = -Math.min(7.2, Math.abs(vy) * 1.015);
-          spawnBurst(bx, CH - 28, '#38bdf8');
+          spawnBurst(bx, CH - 28, '#10b981');
           soundFx.playClick();
         }
 
@@ -218,7 +218,7 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
 
       const ctx = prepareCanvas2d(canvasRef.current, CW, CH, true);
       if (ctx) {
-        ctx.fillStyle = '#070b1e';
+        ctx.fillStyle = '#05150d';
         ctx.fillRect(0, 0, CW, CH);
 
         for (const b of bricks) {
@@ -240,14 +240,14 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
 
         for (let i = 0; i < trail.length; i++) {
           ctx.globalAlpha = ((i + 1) / trail.length) * 0.22;
-          ctx.fillStyle = '#fbbf24';
+          ctx.fillStyle = '#34d399';
           ctx.beginPath();
           ctx.arc(trail[i].x, trail[i].y, 5, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.globalAlpha = 1;
 
-        ctx.fillStyle = '#38bdf8';
+        ctx.fillStyle = '#10b981';
         ctx.beginPath();
         ctx.roundRect(paddleXRef.current, CH - 28, paddleW, paddleH, 5);
         ctx.fill();
@@ -276,7 +276,7 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
   };
 
   return (
-    <div className="mx-auto max-w-2xl space-y-4 rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+    <div className="mx-auto max-w-2xl space-y-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-display text-lg font-semibold text-white">Neon Breaker Arcade</h3>
@@ -286,11 +286,11 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
         </div>
         <div className="flex items-center gap-4 font-mono text-xs">
           <span className="text-amber-300">Score: {score}</span>
-          <span className="text-sky-400">Bricks: {bricksLeft}</span>
+          <span className="text-emerald-400">Bricks: {bricksLeft}</span>
         </div>
       </div>
 
-      <div className="relative overflow-hidden rounded-xl border border-slate-800 bg-[#070b1e]">
+      <div className="relative overflow-hidden rounded-xl border border-emerald-900/60 bg-[#05120c]">
         <canvas
           ref={canvasRef}
           width={CW}
@@ -299,14 +299,14 @@ export function ArcadeGame({ entryFee }: { entryFee: number }) {
           className="mx-auto aspect-[540/360] w-full max-w-[540px] touch-none"
         />
         {!playing && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#060918]/80 p-6 text-center">
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#04110b]/85 p-6 text-center">
             <p className="font-display text-xl font-bold text-white">
               {score > 0 ? `Final Score: ${score} pts` : 'Ready to Launch'}
             </p>
             <button
               type="button"
               onClick={startArcade}
-              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-400"
+              className="mt-4 inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
             >
               <Play className="h-4 w-4" /> Start Game ({entryFee} Coins)
             </button>

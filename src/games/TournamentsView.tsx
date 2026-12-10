@@ -52,11 +52,11 @@ export function TournamentsView() {
           return (
             <div
               key={t.id}
-              className="gpu-smooth flex flex-col justify-between rounded-xl border border-slate-800 bg-[#0d142f] p-5 transition-transform duration-150 hover:-translate-y-0.5 hover:border-sky-500/40"
+              className="gpu-smooth flex flex-col justify-between rounded-xl border border-emerald-900/60 bg-[#091c13] p-5 transition-transform duration-150 hover:-translate-y-0.5 hover:border-emerald-500/40"
             >
               <div>
                 <div className="flex items-center justify-between text-xs text-slate-400">
-                  <span className="font-mono uppercase text-sky-400">{t.gameId.replace('_', ' ')}</span>
+                  <span className="font-mono uppercase text-emerald-400">{t.gameId.replace('_', ' ')}</span>
                   <span>{t.status}</span>
                 </div>
                 <h3 className="mt-2 font-display text-lg font-bold text-white">{t.title}</h3>
@@ -79,7 +79,7 @@ export function TournamentsView() {
                   </div>
                   <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
                     <div
-                      className="gpu-bar gpu-smooth h-full w-full bg-sky-400 transition-transform duration-200"
+                      className="gpu-bar gpu-smooth h-full w-full bg-emerald-400 transition-transform duration-200"
                       style={{ transform: `scaleX(${fillRatio})` }}
                     />
                   </div>
@@ -96,7 +96,7 @@ export function TournamentsView() {
                 type="button"
                 disabled={isJoined || t.status !== 'open'}
                 onClick={() => handleJoin(t)}
-                className="gpu-smooth mt-5 w-full rounded-lg bg-sky-500 px-4 py-2.5 text-xs font-semibold text-slate-950 transition-all duration-150 hover:bg-sky-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
+                className="gpu-smooth mt-5 w-full rounded-lg bg-emerald-500 px-4 py-2.5 text-xs font-semibold text-slate-950 transition-all duration-150 hover:bg-emerald-400 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {isJoined ? 'Registered' : t.status === 'open' ? `Join Bracket (${t.entryFee} Coins)` : 'Closed'}
               </button>
@@ -106,7 +106,7 @@ export function TournamentsView() {
       </div>
 
       {/* Live Sample Elimination Bracket Visualization */}
-      <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+      <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
         <div className="flex items-center gap-2">
           <Trophy className="h-5 w-5 text-amber-400" />
           <h4 className="font-display text-base font-semibold text-white">Championship Elimination Bracket</h4>
@@ -115,17 +115,17 @@ export function TournamentsView() {
           <div className="space-y-3">
             <p className="font-mono text-xs text-slate-400">Quarterfinals</p>
             {['A. Verma vs R. Patel', 'S. Khan vs M. Das', 'K. Nair vs P. Joshi', 'T. Roy vs N. Gill'].map((pair, i) => (
-              <div key={i} className="rounded-lg border border-slate-800 bg-[#080d22] px-3 py-2 text-xs text-slate-200">
+              <div key={i} className="rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 text-xs text-slate-200">
                 {pair}
               </div>
             ))}
           </div>
           <div className="flex flex-col justify-around space-y-3">
             <p className="font-mono text-xs text-slate-400">Semifinals</p>
-            <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-3 text-xs text-sky-200">
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-3 text-xs text-emerald-200">
               A. Verma vs S. Khan
             </div>
-            <div className="rounded-lg border border-sky-500/35 bg-sky-500/10 px-3 py-3 text-xs text-sky-200">
+            <div className="rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-3 text-xs text-emerald-200">
               K. Nair vs N. Gill
             </div>
           </div>

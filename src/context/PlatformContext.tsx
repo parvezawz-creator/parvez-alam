@@ -32,12 +32,6 @@ import {
 import { soundFx } from '../lib/sound.ts';
 import { DEFAULT_GAME_CONFIGS, DEFAULT_TOURNAMENTS } from '../shared/catalog.ts';
 import {
-  applyLudoMove,
-  createInitialLudoState,
-  getLegalLudoTokens,
-  type LudoState,
-} from '../shared/ludoEngine.ts';
-import {
   PREDICTION_ROUND_DURATION_MS,
   sha256Hex,
   StandaloneRoundManager,
@@ -54,6 +48,7 @@ import type {
   MatchRecord,
   MultiplayerRoomState,
   NotificationItem,
+  PaymentRequest,
   PredictionRoundState,
   PublicProfile,
   SignedReceipt,
@@ -61,6 +56,7 @@ import type {
   SupportTicketCategory,
   SupportTicketPriority,
   Tournament,
+  UpiPaymentSettings,
   UserPrivate,
   VirtualWallet,
 } from '../shared/types.ts';
@@ -159,16 +155,22 @@ interface PlatformContextValue {
     isPrivate: boolean;
     maxPlayers?: number;
     isFree?: boolean;
+    entryFee?: number;
   }) => Promise<void>;
   joinMultiplayerRoomByCode: (roomCode: string, expectedGameId: GameId) => Promise<void>;
   startRoomEarly: (roomCode: string) => Promise<void>;
-  sendLudoAction: (roomCode: string, action: 'roll' | 'move', tokenIndex?: number) => Promise<void>;
   leaveActiveRoom: () => void;
   setActiveRoom: React.Dispatch<React.SetStateAction<MultiplayerRoomState | null>>;
+  pendingInviteRoomCode: string;
+  clearPendingInviteRoomCode: () => void;
   deductEntryCoins: (amount: number, gameId: GameId, type: CoinTransactionType, note: string) => Promise<boolean>;
   applyServerReceipt: (receipt: SignedReceipt, mode?: 'multiplayer' | 'practice' | 'tournament', roomCode?: string) => Promise<void>;
   showToast: (message: string, tone?: 'info' | 'success' | 'error') => void;
   clearLastReceipt: () => void;
+  upiSettings: UpiPaymentSettings | null;
+  paymentRequests: PaymentRequest[];
+  submitDepositRequest: (input: { amount: number; utrNumber: string; note?: string }) => Promise<void>;
+  submitWithdrawalRequest: (input: { amount: number; userUpiId: string; note?: string }) => Promise<void>;
   muted: boolean;
   toggleMute: () => void;
 }
@@ -246,6 +248,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [matches, setMatches] = useState<MatchRecord[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
+  const [upiSettings, setUpiSettings] = useState<UpiPaymentSettings | null>(null);
+  const [paymentRequests, setPaymentRequests] = useState<PaymentRequest[]>([]);
   const [hasAdminDoc, setHasAdminDoc] = useState<AdminRole | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminSession, setAdminSession] = useState<AdminSessionInfo | null>(null);
@@ -264,12 +268,19 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [muted, setMuted] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
   const [authModalDefaultTab, setAuthModalDefaultTab] = useState<AuthModalTab>('google');
+  const [pendingInviteRoomCode, setPendingInviteRoomCode] = useState<string>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return (params.get('room') || '').trim().toUpperCase();
+    } catch {
+      return '';
+    }
+  });
+  const clearPendingInviteRoomCode = useCallback(() => setPendingInviteRoomCode(''), []);
 
   const [poolWindowEpoch, setPoolWindowEpoch] = useState<number>(() =>
     Math.floor(Math.floor(Date.now() / PREDICTION_ROUND_DURATION_MS) / 12)
   );
-  const [firestoreLudoCode, setFirestoreLudoCode] = useState<string | null>(null);
-  const settledLudoRoomsRef = useRef<Set<string>>(new Set());
   const wsRef = useRef<WebSocket | null>(null);
   const walletRef = useRef<VirtualWallet | null>(null);
   walletRef.current = wallet;
@@ -514,7 +525,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       if (!existingUser.exists()) {
         await setDoc(userDocRef, {
           uid: u.uid,
-          email: u.email || `${u.uid}@malamal365.app`,
+          email: u.email || `${u.uid}@dhoom.app`,
           ...(u.phoneNumber ? { phoneNumber: u.phoneNumber.slice(0, 24) } : {}),
           displayName: safeName,
           role: 'player',
@@ -578,6 +589,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         setTransactions([]);
         setMatches([]);
         setSupportTickets([]);
+        setPaymentRequests([]);
         setHasAdminDoc(null);
       }
       setAuthReady(true);
@@ -716,7 +728,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         query(collection(db, 'tournaments'), where('status', 'in', ['open', 'active', 'completed', 'cancelled'])),
         (snap) => {
           if (!snap.empty) {
-            setTournaments(snap.docs.map((d) => d.data() as Tournament));
+            const activeIds = new Set(DEFAULT_GAME_CONFIGS.map((g) => g.id));
+            const filtered = snap.docs
+              .map((d) => d.data() as Tournament)
+              .filter((t) => activeIds.has(t.gameId));
+            setTournaments(
+              filtered.length > 0
+                ? filtered
+                : DEFAULT_TOURNAMENTS.map((t) => ({ ...t, createdAt: '', updatedAt: '' }))
+            );
           }
         },
         (err) => handleFirestoreError(err, OperationType.LIST, 'tournaments')
@@ -742,6 +762,37 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         (err) => handleFirestoreError(err, OperationType.LIST, 'supportTickets')
       )
     );
+
+    unsubs.push(
+      onSnapshot(
+        doc(db, 'platformSettings', 'upiConfig'),
+        (snap) => {
+          if (snap.exists()) {
+            setUpiSettings(snap.data() as UpiPaymentSettings);
+          }
+        },
+        (err) => handleFirestoreError(err, OperationType.GET, 'platformSettings/upiConfig')
+      )
+    );
+
+    unsubs.push(
+      onSnapshot(
+        query(collection(db, 'paymentRequests'), where('userId', '==', user.uid), orderBy('createdAt', 'desc'), limit(30)),
+        (snap) => {
+          setPaymentRequests(snap.docs.map((d) => d.data() as PaymentRequest));
+        },
+        (err) => handleFirestoreError(err, OperationType.LIST, 'paymentRequests')
+      )
+    );
+
+    void fetch('/api/wallet/upi-settings', { cache: 'no-store' })
+      .then((r) => (r.ok && isJsonResponse(r) ? r.json() : null))
+      .then((d: { settings?: UpiPaymentSettings } | null) => {
+        if (d?.settings?.upiId) {
+          setUpiSettings((prev) => (prev && prev.upiId ? prev : d.settings!));
+        }
+      })
+      .catch(() => {});
 
     return () => {
       unsubs.forEach((u) => u());
@@ -819,6 +870,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           updatedAt: serverTimestamp(),
         });
 
+        const isRefundOnly = receipt.action === 'room_refund';
+
         if (receipt.netCoins > 0) {
           const txId = makeId('tx');
           const txType: CoinTransactionType =
@@ -835,12 +888,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             note: receipt.summary.slice(0, 240),
             createdAt: serverTimestamp(),
           });
-          soundFx.playWin();
-        } else if (receipt.gameId !== 'wallet') {
+          if (!isRefundOnly) {
+            soundFx.playWin();
+          } else {
+            soundFx.playCoin();
+          }
+        } else if (receipt.gameId !== 'wallet' && !isRefundOnly) {
           soundFx.playLose();
         }
 
-        if (receipt.gameId !== 'wallet') {
+        if (receipt.gameId !== 'wallet' && !isRefundOnly) {
           const pubSnap = await getDoc(doc(db, 'publicProfiles', uid));
           if (pubSnap.exists()) {
             const pub = pubSnap.data() as PublicProfile;
@@ -939,7 +996,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
       const id = makeId('tkt');
       const displayName = (current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player').slice(0, 64);
-      const userEmail = (current.email || `${current.uid}@malamal365.app`).slice(0, 254);
+      const userEmail = (current.email || `${current.uid}@dhoom.app`).slice(0, 254);
 
       try {
         await setDoc(doc(db, 'supportTickets', id), {
@@ -1002,6 +1059,168 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     [showToast]
   );
 
+  const submitDepositRequest = useCallback(
+    async (input: { amount: number; utrNumber: string; note?: string }) => {
+      const current = auth.currentUser;
+      if (!current) {
+        showToast('Sign in first to submit a deposit.', 'error');
+        return;
+      }
+      if (!upiSettings || !upiSettings.upiId) {
+        throw new Error('Admin has not configured an official UPI ID yet.');
+      }
+      if (!upiSettings.enabled) {
+        throw new Error('Deposits are temporarily paused by Admin.');
+      }
+      const amount = Math.round(Number(input.amount));
+      const minDep = Math.max(10, upiSettings.minDeposit || 100);
+      if (!Number.isFinite(amount) || amount < minDep || amount > 1000000) {
+        throw new Error(`Deposit amount must be between ${minDep} and 1,000,000.`);
+      }
+      const utrNumber = input.utrNumber.trim().replace(/\s+/g, '').slice(0, 64);
+      if (utrNumber.length < 6 || !/^[a-zA-Z0-9-]+$/.test(utrNumber)) {
+        throw new Error('Enter a valid 6+ character UTR / UPI Transaction Reference ID.');
+      }
+      const note = (input.note || '').trim().slice(0, 240);
+      const id = makeId('dep');
+      const userDisplayName = (current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player').slice(0, 64);
+      const userEmail = (current.email || `${current.uid}@dhoom.app`).slice(0, 254);
+
+      try {
+        await setDoc(doc(db, 'paymentRequests', id), {
+          id,
+          userId: current.uid,
+          userDisplayName,
+          userEmail,
+          type: 'deposit',
+          amount,
+          upiId: upiSettings.upiId,
+          utrNumber,
+          note,
+          status: 'pending',
+          adminNote: '',
+          processedBy: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.CREATE, `paymentRequests/${id}`);
+      }
+
+      try {
+        await apiFetch('/api/wallet/requests', {
+          method: 'POST',
+          body: JSON.stringify({
+            id,
+            type: 'deposit',
+            amount,
+            upiId: upiSettings.upiId,
+            utrNumber,
+            note,
+            displayName: userDisplayName,
+          }),
+        });
+      } catch {
+        // Firestore persistence already succeeded
+      }
+
+      soundFx.playClick();
+      showToast('Deposit request submitted! Admin will verify UTR and credit coins.', 'success');
+    },
+    [upiSettings, apiFetch, showToast]
+  );
+
+  const submitWithdrawalRequest = useCallback(
+    async (input: { amount: number; userUpiId: string; note?: string }) => {
+      const current = auth.currentUser;
+      if (!current) {
+        showToast('Sign in first to request a withdrawal.', 'error');
+        return;
+      }
+      if (upiSettings && !upiSettings.enabled) {
+        throw new Error('Withdrawals are temporarily paused by Admin.');
+      }
+      const amount = Math.round(Number(input.amount));
+      const minWd = Math.max(10, upiSettings?.minWithdrawal || 200);
+      if (!Number.isFinite(amount) || amount < minWd || amount > 1000000) {
+        throw new Error(`Withdrawal amount must be between ${minWd} and 1,000,000.`);
+      }
+      const cleanUpi = input.userUpiId.trim().slice(0, 100);
+      if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(cleanUpi)) {
+        throw new Error('Enter a valid UPI ID (example: yourname@okicici or 9876543210@ybl).');
+      }
+      const currWallet = walletRef.current;
+      if (!currWallet || currWallet.coinBalance < amount) {
+        throw new Error('Insufficient wallet balance for this withdrawal amount.');
+      }
+
+      const id = makeId('wd');
+      const txId = makeId('tx');
+      const nextBalance = currWallet.coinBalance - amount;
+      const note = (input.note || '').trim().slice(0, 240);
+      const userDisplayName = (current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player').slice(0, 64);
+      const userEmail = (current.email || `${current.uid}@dhoom.app`).slice(0, 254);
+
+      try {
+        await updateDoc(doc(db, 'wallets', current.uid), {
+          coinBalance: nextBalance,
+          updatedAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'coinTransactions', txId), {
+          id: txId,
+          userId: current.uid,
+          type: 'withdrawal_hold',
+          bucket: 'main',
+          amount: -amount,
+          balanceAfter: nextBalance,
+          gameId: 'upi_withdrawal',
+          referenceId: id,
+          note: `Withdrawal requested to ${cleanUpi}`,
+          createdAt: serverTimestamp(),
+        });
+        await setDoc(doc(db, 'paymentRequests', id), {
+          id,
+          userId: current.uid,
+          userDisplayName,
+          userEmail,
+          type: 'withdrawal',
+          amount,
+          upiId: cleanUpi,
+          utrNumber: '',
+          note,
+          status: 'pending',
+          adminNote: '',
+          processedBy: '',
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.WRITE, `paymentRequests/${id}`);
+      }
+
+      try {
+        await apiFetch('/api/wallet/requests', {
+          method: 'POST',
+          body: JSON.stringify({
+            id,
+            type: 'withdrawal',
+            amount,
+            upiId: cleanUpi,
+            utrNumber: '',
+            note,
+            displayName: userDisplayName,
+          }),
+        });
+      } catch {
+        // Firestore persistence already succeeded
+      }
+
+      soundFx.playCoin();
+      showToast(`Withdrawal request for ${amount} submitted! Admin will pay ${cleanUpi}.`, 'success');
+    },
+    [upiSettings, apiFetch, showToast]
+  );
+
   // WebSocket Connection with Reconnection & Token Auth
   useEffect(() => {
     let closedByUnmount = false;
@@ -1038,17 +1257,18 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         try {
           const msg = JSON.parse(event.data) as {
             type: string;
-            payload: Record<string, unknown>;
+            payload: Record<string, unknown> | null;
             receipt?: SignedReceipt;
+            receipts?: SignedReceipt[];
           };
-          if (msg.type === 'rounds:tick') {
+          if (msg.type === 'rounds:tick' && msg.payload) {
             setBackendAvailable(true);
             setColourRound(msg.payload.colourRound as PredictionRoundState);
             setNumberRound(msg.payload.numberRound as PredictionRoundState);
             if (msg.payload.andarBaharRound) {
               setAndarBaharRound(msg.payload.andarBaharRound as AndarBaharRoundState);
             }
-          } else if (msg.type === 'round:settled') {
+          } else if (msg.type === 'round:settled' && msg.payload) {
             const settlements = (msg.payload.settlements as Array<{ uid: string; receipt: SignedReceipt }>) || [];
             const settledGameId = String(msg.payload.gameId || '');
             const tag = settledGameId === 'andar_bahar' ? 'ANDAR_BAHAR' : 'ROUND';
@@ -1060,7 +1280,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
                 }
               }
             }
-          } else if (msg.type === 'cricket:update') {
+          } else if (msg.type === 'cricket:update' && msg.payload) {
             setCricketLive(msg.payload.match as CricketLiveMatchState);
             const winners = (msg.payload.pollWinners as Array<{ uid: string; receipt: SignedReceipt }>) || [];
             const myUid = auth.currentUser?.uid;
@@ -1072,17 +1292,26 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               }
             }
           } else if (msg.type === 'room:state') {
-            setActiveRoom(msg.payload as unknown as MultiplayerRoomState);
-            if (msg.receipt && auth.currentUser?.uid === msg.receipt.uid) {
-              void applyServerReceipt(msg.receipt, 'multiplayer', String((msg.payload as { roomCode?: string }).roomCode || 'ROOM'));
+            setActiveRoom((msg.payload as unknown as MultiplayerRoomState) || null);
+            const roomTag = String((msg.payload as { roomCode?: string } | null)?.roomCode || 'ROOM');
+            const myUid = auth.currentUser?.uid;
+            if (myUid && msg.receipt && msg.receipt.uid === myUid) {
+              void applyServerReceipt(msg.receipt, 'multiplayer', roomTag);
             }
-          } else if (msg.type === 'games:config_update') {
+            if (myUid && Array.isArray(msg.receipts)) {
+              for (const r of msg.receipts) {
+                if (r.uid === myUid) {
+                  void applyServerReceipt(r, 'multiplayer', roomTag);
+                }
+              }
+            }
+          } else if (msg.type === 'games:config_update' && msg.payload) {
             const updatedGames = (msg.payload.games as GameConfig[]) || [];
             if (updatedGames.length > 0) setGameConfigs(updatedGames);
-          } else if (msg.type === 'notification:new') {
+          } else if (msg.type === 'notification:new' && msg.payload) {
             const notif = msg.payload as unknown as NotificationItem;
             setNotifications((prev) => [notif, ...prev.filter((n) => n.id !== notif.id)].slice(0, 20));
-          } else if (msg.type === 'support:update') {
+          } else if (msg.type === 'support:update' && msg.payload) {
             const updated = msg.payload as unknown as SupportTicket;
             setSupportTickets((prev) => {
               const idx = prev.findIndex((t) => t.id === updated.id);
@@ -1091,7 +1320,9 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
               next[idx] = { ...next[idx], ...updated };
               return next;
             });
-          } else if (msg.type === 'error') {
+          } else if (msg.type === 'wallet:upi_settings' && msg.payload) {
+            setUpiSettings(msg.payload as unknown as UpiPaymentSettings);
+          } else if (msg.type === 'error' && msg.payload) {
             showToast(String(msg.payload.message || 'Server error'), 'error');
           }
         } catch {
@@ -1349,83 +1580,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     wsRef.current.send(JSON.stringify({ type, payload }));
   }, [showToast]);
 
-  // Firestore Real-Time Listener for Room Code Ludo on static hosts / WS offline
-  useEffect(() => {
-    if (!authReady || !user || !firestoreLudoCode) return;
-
-    const unsub = onSnapshot(
-      doc(db, 'ludoRooms', firestoreLudoCode),
-      (snap) => {
-        if (!snap.exists()) return;
-        const data = snap.data() as {
-          roomCode: string;
-          hostUid: string;
-          status: 'waiting' | 'active' | 'completed';
-          maxPlayers: number;
-          entryFee: number;
-          potCoins: number;
-          turnSeat: number;
-          winnerUid: string;
-          stateJson: string;
-          updatedAt?: { toMillis?: () => number };
-        };
-        let parsed: { players?: MultiplayerRoomState['players']; gameState?: LudoState } = {};
-        try {
-          parsed = JSON.parse(data.stateJson || '{}') as typeof parsed;
-        } catch {
-          parsed = {};
-        }
-        const roomState: MultiplayerRoomState = {
-          roomCode: data.roomCode,
-          gameId: 'ludo',
-          mode: 'multiplayer',
-          isPrivate: true,
-          hostUid: data.hostUid,
-          entryFee: data.entryFee,
-          potCoins: data.potCoins,
-          maxPlayers: data.maxPlayers,
-          status: data.status,
-          players: parsed.players || [],
-          turnSeat: data.turnSeat,
-          winnerUid: data.winnerUid || null,
-          gameState: (parsed.gameState || createInitialLudoState()) as unknown as Record<string, unknown>,
-          updatedAt: data.updatedAt?.toMillis ? data.updatedAt.toMillis() : Date.now(),
-        };
-        setActiveRoom(roomState);
-
-        if (
-          roomState.status === 'completed' &&
-          roomState.winnerUid === user.uid &&
-          !settledLudoRoomsRef.current.has(roomState.roomCode)
-        ) {
-          settledLudoRoomsRef.current.add(roomState.roomCode);
-          const winCoins =
-            roomState.entryFee === 0 ? 50 : Math.max(25, Math.round(roomState.potCoins * 0.9));
-          const issuedAt = Date.now();
-          const receiptId = `rcpt_ludo_${roomState.roomCode}_${issuedAt}`;
-          const receipt: SignedReceipt = {
-            receiptId,
-            uid: user.uid,
-            action: 'ludo_win',
-            gameId: 'ludo',
-            netCoins: winCoins,
-            rankPointsDelta: 30,
-            won: true,
-            summary: `Won Royal Ludo room ${roomState.roomCode}`,
-            issuedAt,
-            signature: sha256Hex(`${receiptId}:${user.uid}:${winCoins}:${issuedAt}`).slice(0, 32),
-          };
-          void applyServerReceipt(receipt, 'multiplayer', roomState.roomCode);
-        }
-      },
-      (err) => handleFirestoreError(err, OperationType.GET, `ludoRooms/${firestoreLudoCode}`)
-    );
-
-    return () => unsub();
-  }, [authReady, user, firestoreLudoCode, applyServerReceipt]);
-
   const leaveActiveRoom = useCallback(() => {
-    setFirestoreLudoCode(null);
+    const curr = activeRoomRef.current;
+    if (curr && curr.status === 'waiting' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'room:leave', payload: { roomCode: curr.roomCode } }));
+    }
     setActiveRoom(null);
   }, []);
 
@@ -1435,86 +1594,45 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       isPrivate,
       maxPlayers = 2,
       isFree = false,
+      entryFee,
     }: {
       gameId: GameId;
       isPrivate: boolean;
       maxPlayers?: number;
       isFree?: boolean;
+      entryFee?: number;
     }) => {
       const current = auth.currentUser;
       if (!current) {
         showToast('Sign in first to create a multiplayer room.', 'error');
         return;
       }
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast('Live WebSocket server is required for multiplayer rooms.', 'error');
+        return;
+      }
       const cfg = gameConfigsRef.current.find((g) => g.id === gameId);
-      const effectiveFee = isFree ? 0 : cfg?.entryFee ?? 50;
-
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        if (effectiveFee > 0) {
-          const ok = await deductEntryCoins(
-            effectiveFee,
-            gameId,
-            'game_entry',
-            `${isPrivate ? 'Private' : 'Online'} room entry (${gameId})`
-          );
-          if (!ok) return;
-        }
-        setFirestoreLudoCode(null);
-        wsRef.current.send(
-          JSON.stringify({
-            type: 'room:create',
-            payload: { gameId, mode: 'multiplayer', isPrivate, maxPlayers, isFree },
-          })
-        );
-        return;
-      }
-
-      if (gameId !== 'ludo') {
-        showToast('Live WebSocket server is required for this game room.', 'error');
-        return;
-      }
-
+      const isNoBot = gameId === 'chess' || gameId === 'carrom' || gameId === 'ludo' || gameId === 'pool';
+      const chosenFee =
+        typeof entryFee === 'number' && Number.isFinite(entryFee)
+          ? Math.max(isNoBot ? 10 : 0, Math.min(10000, Math.round(entryFee)))
+          : cfg?.entryFee ?? 50;
+      const effectiveFee = isFree && !isNoBot ? 0 : chosenFee;
       if (effectiveFee > 0) {
         const ok = await deductEntryCoins(
           effectiveFee,
-          'ludo',
+          gameId,
           'game_entry',
-          `Ludo Room entry (${maxPlayers}P)`
+          `${isPrivate ? 'Private' : 'Online'} room entry (${gameId})`
         );
         if (!ok) return;
       }
-
-      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-      let code = '';
-      for (let i = 0; i < 6; i++) {
-        code += chars[Math.floor(Math.random() * chars.length)];
-      }
-      const displayName =
-        (current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player').slice(0, 32);
-      const targetPlayers = Math.max(2, Math.min(4, Math.round(maxPlayers)));
-      const initialPlayers = [{ uid: current.uid, displayName, seat: 0, connected: true, ready: true, score: 0 }];
-      const initialLudo = createInitialLudoState();
-
-      try {
-        await setDoc(doc(db, 'ludoRooms', code), {
-          roomCode: code,
-          hostUid: current.uid,
-          status: 'waiting',
-          maxPlayers: targetPlayers,
-          entryFee: effectiveFee,
-          potCoins: effectiveFee * targetPlayers,
-          turnSeat: 0,
-          winnerUid: '',
-          playerUids: [current.uid],
-          stateJson: JSON.stringify({ players: initialPlayers, gameState: initialLudo }),
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        });
-        setFirestoreLudoCode(code);
-        showToast(`Ludo Room ${code} created! Share code with friends.`, 'success');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.WRITE, `ludoRooms/${code}`);
-      }
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'room:create',
+          payload: { gameId, mode: 'multiplayer', isPrivate, maxPlayers, isFree: effectiveFee === 0, entryFee: effectiveFee },
+        })
+      );
     },
     [deductEntryCoins, showToast]
   );
@@ -1531,105 +1649,40 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         showToast('Enter a valid 6-character room code.', 'error');
         return;
       }
-
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        try {
-          const resp = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
-          if (!resp.ok || !isJsonResponse(resp)) {
-            showToast('Room code not found.', 'error');
-            return;
-          }
-          const info = (await resp.json()) as {
-            gameId: GameId;
-            entryFee: number;
-            status: string;
-            playerCount: number;
-            maxPlayers: number;
-          };
-          if (info.gameId !== expectedGameId) {
-            showToast(`This room code is for ${info.gameId}, not ${expectedGameId}.`, 'error');
-            return;
-          }
-          if (info.status !== 'waiting' || info.playerCount >= info.maxPlayers) {
-            showToast('Room is already full or active.', 'error');
-            return;
-          }
-          if (info.entryFee > 0) {
-            const ok = await deductEntryCoins(info.entryFee, expectedGameId, 'game_entry', `Joined room ${code}`);
-            if (!ok) return;
-          }
-          setFirestoreLudoCode(null);
-          wsRef.current.send(
-            JSON.stringify({ type: 'room:join', payload: { roomCode: code, expectedGameId } })
-          );
-          return;
-        } catch {
-          showToast('Unable to look up room code.', 'error');
-          return;
-        }
-      }
-
-      if (expectedGameId !== 'ludo') {
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
         showToast('Live WebSocket server is required to join this game room.', 'error');
         return;
       }
-
       try {
-        const roomRef = doc(db, 'ludoRooms', code);
-        const snap = await getDoc(roomRef);
-        if (!snap.exists()) {
-          showToast('Ludo room code not found.', 'error');
+        const resp = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
+        if (!resp.ok || !isJsonResponse(resp)) {
+          showToast('Room code not found.', 'error');
           return;
         }
-        const data = snap.data() as {
-          status: 'waiting' | 'active' | 'completed';
-          maxPlayers: number;
+        const info = (await resp.json()) as {
+          gameId: GameId;
           entryFee: number;
-          playerUids: string[];
-          stateJson: string;
+          status: string;
+          playerCount: number;
+          maxPlayers: number;
         };
-        if (data.playerUids.includes(current.uid)) {
-          setFirestoreLudoCode(code);
-          showToast(`Reconnected to Ludo room ${code}!`, 'success');
+        if (info.gameId !== expectedGameId) {
+          showToast(`This room code is for ${info.gameId}, not ${expectedGameId}.`, 'error');
           return;
         }
-        if (data.status !== 'waiting' || data.playerUids.length >= data.maxPlayers) {
-          showToast(data.status === 'completed' ? 'Match already completed.' : 'Room is already full.', 'error');
+        if (info.status !== 'waiting' || info.playerCount >= info.maxPlayers) {
+          showToast('Room is already full or active.', 'error');
           return;
         }
-        if (data.entryFee > 0) {
-          const ok = await deductEntryCoins(data.entryFee, 'ludo', 'game_entry', `Joined Ludo room ${code}`);
+        if (info.entryFee > 0) {
+          const ok = await deductEntryCoins(info.entryFee, expectedGameId, 'game_entry', `Joined room ${code}`);
           if (!ok) return;
         }
-
-        const parsed = JSON.parse(data.stateJson || '{}') as {
-          players?: MultiplayerRoomState['players'];
-          gameState?: LudoState;
-        };
-        const players = parsed.players || [];
-        const displayName =
-          (current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player').slice(0, 32);
-        const nextPlayers = [
-          ...players,
-          { uid: current.uid, displayName, seat: players.length, connected: true, ready: true, score: 0 },
-        ];
-        const nextUids = [...data.playerUids, current.uid];
-        const nextStatus = nextPlayers.length >= data.maxPlayers ? 'active' : 'waiting';
-
-        await updateDoc(roomRef, {
-          playerUids: nextUids,
-          status: nextStatus,
-          potCoins: data.entryFee * nextPlayers.length,
-          stateJson: JSON.stringify({
-            players: nextPlayers,
-            gameState: parsed.gameState || createInitialLudoState(),
-          }),
-          updatedAt: serverTimestamp(),
-        });
-        setFirestoreLudoCode(code);
-        showToast(`Joined Ludo room ${code}!`, 'success');
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `ludoRooms/${code}`);
+        wsRef.current.send(
+          JSON.stringify({ type: 'room:join', payload: { roomCode: code, expectedGameId } })
+        );
+      } catch {
+        showToast('Unable to look up room code.', 'error');
       }
     },
     [deductEntryCoins, showToast]
@@ -1648,106 +1701,13 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         showToast('Wait for at least 2 players to join.', 'info');
         return;
       }
-
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: 'room:start_early', payload: { roomCode } }));
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        showToast('Live WebSocket server is unavailable.', 'error');
         return;
       }
-
-      if (firestoreLudoCode === roomCode) {
-        try {
-          await updateDoc(doc(db, 'ludoRooms', roomCode), {
-            status: 'active',
-            potCoins: room.entryFee * room.players.length,
-            updatedAt: serverTimestamp(),
-          });
-        } catch (err) {
-          handleFirestoreError(err, OperationType.UPDATE, `ludoRooms/${roomCode}`);
-        }
-      }
+      wsRef.current.send(JSON.stringify({ type: 'room:start_early', payload: { roomCode } }));
     },
-    [firestoreLudoCode, showToast]
-  );
-
-  const sendLudoAction = useCallback(
-    async (roomCode: string, action: 'roll' | 'move', tokenIndex?: number) => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({ type: 'ludo:action', payload: { roomCode, action, tokenIndex } })
-        );
-        return;
-      }
-
-      const current = auth.currentUser;
-      const room = activeRoomRef.current;
-      if (!current || !room || room.roomCode !== roomCode || firestoreLudoCode !== roomCode) {
-        showToast('Room connection unavailable.', 'error');
-        return;
-      }
-      if (room.status !== 'active') return;
-      const player = room.players.find((p) => p.uid === current.uid);
-      if (!player || player.seat !== room.turnSeat) {
-        showToast('Wait for your turn.', 'info');
-        return;
-      }
-
-      const ludo = { ...(room.gameState as unknown as LudoState) };
-      let nextTurnSeat = room.turnSeat;
-      let nextStatus: 'waiting' | 'active' | 'completed' = room.status;
-      let nextWinnerUid = room.winnerUid || '';
-
-      if (action === 'roll') {
-        if (!ludo.mustRoll) return;
-        const dice = Math.floor(Math.random() * 6) + 1;
-        const consecutiveSixes = dice === 6 ? (ludo.consecutiveSixes || 0) + 1 : 0;
-        if (consecutiveSixes >= 3) {
-          ludo.lastDice = null;
-          ludo.mustRoll = true;
-          ludo.consecutiveSixes = 0;
-          ludo.lastEvent = `${player.displayName} rolled three 6s in a row — turn skipped!`;
-          nextTurnSeat = (room.turnSeat + 1) % room.players.length;
-        } else {
-          ludo.lastDice = dice;
-          ludo.consecutiveSixes = consecutiveSixes;
-          const legal = getLegalLudoTokens(ludo, player.seat, dice);
-          if (legal.length === 0) {
-            ludo.lastEvent = `${player.displayName} rolled ${dice} with no legal moves.`;
-            ludo.mustRoll = true;
-            nextTurnSeat = (room.turnSeat + 1) % room.players.length;
-          } else {
-            ludo.mustRoll = false;
-            ludo.lastEvent = `${player.displayName} rolled ${dice}. Choose a highlighted coin.`;
-          }
-        }
-      } else {
-        if (typeof tokenIndex !== 'number') return;
-        const moved = applyLudoMove(ludo, player.seat, tokenIndex, room.players.length);
-        if (moved.error) {
-          showToast(moved.error, 'error');
-          return;
-        }
-        Object.assign(ludo, moved.nextState);
-        nextTurnSeat = moved.nextTurnSeat;
-        if (moved.winnerSeat !== null) {
-          nextStatus = 'completed';
-          nextWinnerUid = room.players[moved.winnerSeat]?.uid || '';
-        }
-      }
-
-      try {
-        await updateDoc(doc(db, 'ludoRooms', roomCode), {
-          status: nextStatus,
-          turnSeat: nextTurnSeat,
-          winnerUid: nextWinnerUid,
-          potCoins: room.entryFee * room.players.length,
-          stateJson: JSON.stringify({ players: room.players, gameState: ludo }),
-          updatedAt: serverTimestamp(),
-        });
-      } catch (err) {
-        handleFirestoreError(err, OperationType.UPDATE, `ludoRooms/${roomCode}`);
-      }
-    },
-    [firestoreLudoCode, showToast]
+    [showToast]
   );
 
   const resetPhoneOtpSession = useCallback(() => {
@@ -1776,7 +1736,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     try {
       const cred = await signInWithPopup(auth, googleAuthProvider);
       setAuthModalOpen(false);
-      showToast('Signed in to MALAMAL 365!', 'success');
+      showToast('Signed in to DHOOM!', 'success');
       return cred.user;
     } catch (err) {
       const message = formatFirebaseAuthError(err);
@@ -1852,7 +1812,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         }
         resetPhoneOtpSession();
         setAuthModalOpen(false);
-        showToast('Mobile number verified! Welcome to MALAMAL 365.', 'success');
+        showToast('Mobile number verified! Welcome to DHOOM.', 'success');
       } catch (err) {
         pendingDisplayNameRef.current = '';
         const message = formatFirebaseAuthError(err);
@@ -1992,13 +1952,18 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       createMultiplayerRoom,
       joinMultiplayerRoomByCode,
       startRoomEarly,
-      sendLudoAction,
       leaveActiveRoom,
       setActiveRoom,
+      pendingInviteRoomCode,
+      clearPendingInviteRoomCode,
       deductEntryCoins,
       applyServerReceipt,
       showToast,
       clearLastReceipt,
+      upiSettings,
+      paymentRequests,
+      submitDepositRequest,
+      submitWithdrawalRequest,
       muted,
       toggleMute,
     }),
@@ -2058,12 +2023,17 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       createMultiplayerRoom,
       joinMultiplayerRoomByCode,
       startRoomEarly,
-      sendLudoAction,
       leaveActiveRoom,
+      pendingInviteRoomCode,
+      clearPendingInviteRoomCode,
       deductEntryCoins,
       applyServerReceipt,
       showToast,
       clearLastReceipt,
+      upiSettings,
+      paymentRequests,
+      submitDepositRequest,
+      submitWithdrawalRequest,
       muted,
       toggleMute,
     ]

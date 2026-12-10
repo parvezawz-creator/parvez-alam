@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ArrowLeft, Coins, Lock, LogOut, ShieldCheck, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { AuthModal } from './components/AuthModal.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
@@ -49,6 +49,23 @@ function PlatformShell() {
 
   const [section, setSection] = useState<NavSection>('lobby');
   const [activeGameId, setActiveGameId] = useState<GameId | null>(null);
+  const [inviteHandled, setInviteHandled] = useState(false);
+
+  useEffect(() => {
+    if (inviteHandled || gameConfigs.length === 0) return;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const requestedGame = params.get('game') as GameId | null;
+      if (requestedGame && gameConfigs.some((g) => g.id === requestedGame && g.enabled)) {
+        setSection('games');
+        setActiveGameId(requestedGame);
+      }
+    } catch {
+      // Ignore malformed URL query
+    } finally {
+      setInviteHandled(true);
+    }
+  }, [gameConfigs, inviteHandled]);
 
   const activeGame = useMemo(
     () => gameConfigs.find((g) => g.id === activeGameId) || null,
@@ -71,12 +88,12 @@ function PlatformShell() {
 
   const renderActiveGame = (game: GameConfig) => {
     switch (game.id) {
-      case 'ludo':
-        return <LudoGame entryFee={game.entryFee} />;
       case 'chess':
         return <ChessGame entryFee={game.entryFee} />;
       case 'carrom':
         return <CarromGame entryFee={game.entryFee} />;
+      case 'ludo':
+        return <LudoGame entryFee={game.entryFee} />;
       case 'pool':
         return <PoolGame entryFee={game.entryFee} />;
       case 'fantasy_cricket':
@@ -103,9 +120,9 @@ function PlatformShell() {
   };
 
   return (
-    <div className="arena-grid-bg min-h-screen bg-[#060918] text-slate-100">
+    <div className="arena-grid-bg min-h-screen bg-[#04110b] text-slate-100">
       {/* 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-[#060918]/90 backdrop-blur-md">
+      <header className="sticky top-0 z-30 border-b border-emerald-900/60 bg-[#04110b]/90 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-6 sm:px-6 sm:py-3.5">
           <button
             type="button"
@@ -113,9 +130,9 @@ function PlatformShell() {
               setSection('lobby');
               setActiveGameId(null);
             }}
-            className="whitespace-nowrap shrink-0 font-display text-base font-extrabold tracking-tight text-white sm:text-lg"
+            className="whitespace-nowrap shrink-0 font-display text-base font-extrabold tracking-tight text-emerald-300 sm:text-lg"
           >
-            MALAMAL 365
+            DHOOM
           </button>
 
           <nav className="hidden items-center gap-6 text-sm font-medium text-slate-300 md:flex">
@@ -134,7 +151,7 @@ function PlatformShell() {
                 onClick={() => navigateTo(item.id)}
                 className={`whitespace-nowrap shrink-0 border-b-2 py-1 transition-colors ${
                   section === item.id
-                    ? 'border-sky-400 text-white'
+                    ? 'border-emerald-400 text-white'
                     : 'border-transparent hover:text-white'
                 }`}
               >
@@ -157,7 +174,7 @@ function PlatformShell() {
               <button
                 type="button"
                 onClick={() => openAuthModal('admin')}
-                className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-200 sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs"
+                className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-200 sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs"
               >
                 <Lock className="h-3.5 w-3.5 text-amber-400" />
                 <span>Admin</span>
@@ -182,7 +199,7 @@ function PlatformShell() {
                     void logout();
                     if (adminSession) logoutAdmin();
                   }}
-                  className="inline-flex items-center justify-center rounded-lg border border-slate-700 bg-[#080d22] p-1.5 text-slate-300 transition-colors hover:border-rose-400/60 hover:text-rose-300 sm:p-2"
+                  className="inline-flex items-center justify-center rounded-lg border border-emerald-800/60 bg-[#06150e] p-1.5 text-slate-300 transition-colors hover:border-rose-400/60 hover:text-rose-300 sm:p-2"
                 >
                   <LogOut className="h-3.5 w-3.5" />
                 </button>
@@ -191,7 +208,7 @@ function PlatformShell() {
               <button
                 type="button"
                 onClick={() => openAuthModal('google')}
-                className="whitespace-nowrap shrink-0 rounded-lg bg-sky-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-sky-400 sm:px-4 sm:py-2 sm:text-xs"
+                className="whitespace-nowrap shrink-0 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 transition-colors hover:bg-emerald-400 sm:px-4 sm:py-2 sm:text-xs"
               >
                 Log In
               </button>
@@ -201,7 +218,7 @@ function PlatformShell() {
       </header>
 
       {/* Mobile Bottom-Compact Nav Row (under 15% sticky cap) */}
-      <div className="flex items-center justify-around border-b border-slate-800/80 bg-[#0a1026] px-2 py-2 text-xs font-medium text-slate-300 md:hidden">
+      <div className="flex items-center justify-around border-b border-emerald-900/60 bg-[#06180f] px-2 py-2 text-xs font-medium text-slate-300 md:hidden">
         {([
           { id: 'lobby' as const, label: 'Home' },
           { id: 'games' as const, label: 'Lobby' },
@@ -215,7 +232,7 @@ function PlatformShell() {
             key={item.id}
             type="button"
             onClick={() => navigateTo(item.id)}
-            className={`whitespace-nowrap ${section === item.id ? 'text-sky-400' : 'text-slate-400'}`}
+            className={`whitespace-nowrap ${section === item.id ? 'text-emerald-400' : 'text-slate-400'}`}
           >
             {item.label}
           </button>
@@ -226,14 +243,14 @@ function PlatformShell() {
 
       {/* Toast & Receipt Notifications */}
       {toast && (
-        <div className="fixed right-4 bottom-4 z-50 max-w-sm rounded-xl border border-slate-700 bg-[#0d142f] px-4 py-3 text-xs font-medium text-slate-100 shadow-2xl">
+        <div className="fixed right-4 bottom-4 z-50 max-w-sm rounded-xl border border-emerald-800/70 bg-[#091c13] px-4 py-3 text-xs font-medium text-slate-100 shadow-2xl">
           <span
             className={
               toast.tone === 'success'
                 ? 'text-emerald-300'
                 : toast.tone === 'error'
                   ? 'text-rose-300'
-                  : 'text-sky-300'
+                  : 'text-emerald-200'
             }
           >
             {toast.message}
@@ -262,7 +279,7 @@ function PlatformShell() {
       <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6">
         {/* Global Platform Broadcast Banner if present */}
         {notifications.length > 0 && section === 'lobby' && !activeGame && (
-          <div className="mb-5 rounded-xl border border-violet-500/30 bg-violet-500/10 px-4 py-2.5 text-xs text-violet-100">
+          <div className="mb-5 rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-100">
             <span className="font-semibold text-amber-300">{notifications[0].title}:</span> {notifications[0].message}
           </div>
         )}
@@ -270,12 +287,12 @@ function PlatformShell() {
         {/* Active Game Workspace */}
         {section === 'games' && activeGame && (
           <div className="space-y-5">
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 pb-4">
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-emerald-900/60 pb-4">
               <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setActiveGameId(null)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-800/60 bg-[#091c13] px-3 py-2 text-xs font-semibold text-slate-200 hover:bg-emerald-950"
                 >
                   <ArrowLeft className="h-3.5 w-3.5" /> Game Lobby
                 </button>
@@ -289,7 +306,7 @@ function PlatformShell() {
               <button
                 type="button"
                 onClick={toggleMute}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#0d142f] px-3 py-2 text-xs text-slate-300 hover:text-white"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-900/60 bg-[#091c13] px-3 py-2 text-xs text-slate-300 hover:text-white"
               >
                 {muted ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
                 {muted ? 'Sound Off' : 'Sound On'}
@@ -318,12 +335,12 @@ function PlatformShell() {
         {section === 'docs' && <DeliverablesView />}
       </main>
 
-      <footer className="mt-16 border-t border-slate-800/80 bg-[#050814] py-10 text-xs text-slate-400">
+      <footer className="mt-16 border-t border-emerald-900/60 bg-[#030d08] py-10 text-xs text-slate-400">
         <div className="mx-auto grid max-w-7xl gap-8 px-4 sm:px-6 md:grid-cols-4">
           <div className="space-y-2.5 md:col-span-2">
-            <p className="font-display text-base font-extrabold tracking-tight text-white">MALAMAL 365</p>
+            <p className="font-display text-base font-extrabold tracking-tight text-emerald-300">DHOOM</p>
             <p className="max-w-md leading-relaxed text-slate-400">
-              Multi-platform virtual-coin online gaming website and real-time multiplayer ecosystem spanning Web, Android APK, and iOS. All coins remain non-transferable entertainment credits with zero cash value or real-money wagering.
+              Multi-platform virtual-coin online gaming website and real-time multiplayer ecosystem spanning Web, Android APK, and iOS. Track coins, tournament brackets, and match outcomes securely on the server.
             </p>
           </div>
 
@@ -380,9 +397,9 @@ function PlatformShell() {
           </div>
         </div>
 
-        <div className="mx-auto mt-8 flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-slate-800/80 px-4 pt-6 text-[11px] text-slate-500 sm:px-6">
-          <p>© {new Date().getFullYear()} MALAMAL 365 · Server-Authoritative Virtual Entertainment Platform</p>
-          <p>Zero Gambling · Non-Cash Virtual Credits Only</p>
+        <div className="mx-auto mt-8 flex max-w-7xl flex-wrap items-center justify-between gap-4 border-t border-emerald-900/60 px-4 pt-6 text-[11px] text-slate-500 sm:px-6">
+          <p>© {new Date().getFullYear()} DHOOM · Server-Authoritative Gaming Arena</p>
+          <p>Server Verified · HMAC-Signed Receipts</p>
         </div>
       </footer>
 

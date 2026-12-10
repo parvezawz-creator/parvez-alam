@@ -94,7 +94,7 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'userId', 'type', 'bucket', 'amount', 'balanceAfter', 'gameId', 'referenceId', 'note', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.userId) &&
-        data.type in ['welcome_bonus', 'daily_reward', 'game_entry', 'game_win', 'tournament_entry', 'tournament_win', 'admin_credit', 'admin_debit', 'refund'] &&
+        data.type in ['welcome_bonus', 'daily_reward', 'game_entry', 'game_win', 'tournament_entry', 'tournament_win', 'admin_credit', 'admin_debit', 'refund', 'deposit_credit', 'withdrawal_hold'] &&
         data.bucket in ['main', 'bonus', 'promo'] &&
         data.amount is int && data.amount >= -1000000 && data.amount <= 1000000 &&
         data.balanceAfter is int && data.balanceAfter >= 0 && data.balanceAfter <= 100000000 &&
@@ -239,6 +239,46 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidUpiAddress(upi) {
+      return upi is string &&
+        upi.size() >= 5 &&
+        upi.size() <= 100 &&
+        upi.matches('^[a-zA-Z0-9._\\-]{2,64}@[a-zA-Z0-9.\\-]{2,32}$');
+    }
+
+    function isValidUpiPaymentSettings(data) {
+      return data.keys().hasAll(['id', 'upiId', 'upiName', 'minDeposit', 'minWithdrawal', 'depositNote', 'enabled', 'updatedBy', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'upiId', 'upiName', 'minDeposit', 'minWithdrawal', 'depositNote', 'enabled', 'updatedBy', 'updatedAt']) &&
+        data.id == 'upiConfig' &&
+        isValidUpiAddress(data.upiId) &&
+        data.upiName is string && data.upiName.size() >= 1 && data.upiName.size() <= 64 &&
+        data.minDeposit is int && data.minDeposit >= 10 && data.minDeposit <= 100000 &&
+        data.minWithdrawal is int && data.minWithdrawal >= 10 && data.minWithdrawal <= 100000 &&
+        data.depositNote is string && data.depositNote.size() <= 300 &&
+        data.enabled is bool &&
+        data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll(['id', 'userId', 'userDisplayName', 'userEmail', 'type', 'amount', 'upiId', 'utrNumber', 'note', 'status', 'adminNote', 'processedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userDisplayName', 'userEmail', 'type', 'amount', 'upiId', 'utrNumber', 'note', 'status', 'adminNote', 'processedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.userId) &&
+        data.userDisplayName is string && data.userDisplayName.size() >= 1 && data.userDisplayName.size() <= 64 &&
+        data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 254 &&
+        data.type in ['deposit', 'withdrawal'] &&
+        data.amount is int && data.amount >= 10 && data.amount <= 1000000 &&
+        isValidUpiAddress(data.upiId) &&
+        data.utrNumber is string && data.utrNumber.size() <= 64 &&
+        data.note is string && data.note.size() <= 240 &&
+        data.status in ['pending', 'approved', 'rejected'] &&
+        data.adminNote is string && data.adminNote.size() <= 240 &&
+        data.processedBy is string && data.processedBy.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     match /users/{uid} {
       allow get: if isValidId(uid) && (isOwner(uid) || isAdmin());
       allow list: if isAdmin();
@@ -344,7 +384,10 @@ service cloud.firestore {
         (
           isAdmin() ||
           (incoming().userId == request.auth.uid &&
-            incoming().type in ['game_entry', 'game_win', 'tournament_entry', 'tournament_win'])
+            (
+              incoming().type in ['game_entry', 'game_win', 'tournament_entry', 'tournament_win'] ||
+              (incoming().type == 'withdrawal_hold' && incoming().amount < 0)
+            ))
         );
       allow update, delete: if false;
     }
@@ -538,6 +581,48 @@ service cloud.firestore {
             incoming().playerUids == existing().playerUids &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'turnSeat', 'winnerUid', 'potCoins', 'stateJson', 'updatedAt']))
         );
+      allow delete: if false;
+    }
+
+    match /platformSettings/{settingId} {
+      allow get: if isValidId(settingId) && isSignedIn() && settingId == 'upiConfig';
+      allow list: if isSignedIn() && resource.data.id == 'upiConfig';
+      allow create, update: if isValidId(settingId) &&
+        settingId == 'upiConfig' &&
+        isAdmin() &&
+        isValidUpiPaymentSettings(incoming()) &&
+        incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /paymentRequests/{requestId} {
+      allow get: if isValidId(requestId) && isSignedIn() && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+      allow create: if isValidId(requestId) &&
+        isSignedIn() &&
+        isValidPaymentRequest(incoming()) &&
+        incoming().id == requestId &&
+        incoming().userId == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().adminNote == '' &&
+        incoming().processedBy == '' &&
+        ((incoming().type == 'deposit' && incoming().utrNumber.size() >= 6) || incoming().type == 'withdrawal') &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(requestId) &&
+        isAdmin() &&
+        isValidPaymentRequest(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().userId == existing().userId &&
+        incoming().userEmail == existing().userEmail &&
+        incoming().type == existing().type &&
+        incoming().amount == existing().amount &&
+        incoming().upiId == existing().upiId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status == 'pending' &&
+        incoming().status in ['approved', 'rejected'] &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'utrNumber', 'adminNote', 'processedBy', 'updatedAt']);
       allow delete: if false;
     }
   }

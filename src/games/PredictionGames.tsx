@@ -351,7 +351,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
         const arcRatio = Math.max(0, Math.min(1, smoothRemaining / durationSec));
         ctx.beginPath();
         ctx.arc(cx, cy, outerR + 10, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * arcRatio);
-        ctx.strokeStyle = ws.phase === 'locked' ? '#FBBF24' : '#38BDF8';
+        ctx.strokeStyle = ws.phase === 'locked' ? '#FBBF24' : '#10B981';
         ctx.lineCap = 'round';
         ctx.lineWidth = 4;
         ctx.stroke();
@@ -375,7 +375,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           ctx.fillStyle = isWinnerHighlighted ? palette.stroke : palette.fill;
           ctx.fill();
           ctx.lineWidth = 1.5;
-          ctx.strokeStyle = '#060918';
+          ctx.strokeStyle = '#04110b';
           ctx.stroke();
 
           // Number label inside slice
@@ -384,7 +384,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           ctx.save();
           ctx.translate(cx + Math.cos(mid) * labelR, cy + Math.sin(mid) * labelR);
           ctx.rotate(mid + Math.PI / 2);
-          ctx.fillStyle = isWinnerHighlighted ? '#060918' : '#FFFFFF';
+          ctx.fillStyle = isWinnerHighlighted ? '#04110b' : '#FFFFFF';
           ctx.font = '700 15px "JetBrains Mono", monospace';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -402,12 +402,12 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
         // Center hub
         ctx.beginPath();
         ctx.arc(cx, cy, innerR - 2, 0, Math.PI * 2);
-        ctx.fillStyle = '#080d22';
+        ctx.fillStyle = '#06150e';
         ctx.fill();
         ctx.strokeStyle =
           !ws.isSettlingAnim && now < ws.revealUntil && ws.revealColour
             ? WHEEL_COLORS[ws.revealColour].stroke
-            : 'rgba(56, 189, 248, 0.5)';
+            : 'rgba(16, 185, 129, 0.55)';
         ctx.lineWidth = 2.5;
         ctx.stroke();
 
@@ -422,7 +422,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           ctx.font = '600 9px "Plus Jakarta Sans", sans-serif';
           ctx.fillText(WHEEL_COLORS[ws.revealColour].label.toUpperCase(), cx, cy + 14);
         } else {
-          ctx.fillStyle = ws.phase === 'locked' ? '#FBBF24' : '#38BDF8';
+          ctx.fillStyle = ws.phase === 'locked' ? '#FBBF24' : '#34D399';
           ctx.font = '700 11px "JetBrains Mono", monospace';
           ctx.fillText(ws.phase === 'locked' ? 'LOCKED' : 'OPEN', cx, cy - 6);
           ctx.fillStyle = '#94A3B8';
@@ -438,7 +438,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
         ctx.closePath();
         ctx.fillStyle = '#FBBF24';
         ctx.fill();
-        ctx.strokeStyle = '#060918';
+        ctx.strokeStyle = '#04110b';
         ctx.lineWidth = 1.5;
         ctx.stroke();
 
@@ -653,7 +653,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
 
   if (!round) {
     return (
-      <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-8 text-center text-sm text-slate-400">
+      <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-8 text-center text-sm text-slate-400">
         Synchronizing 40-second live pool round...
       </div>
     );
@@ -692,14 +692,14 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
   return (
     <div className="space-y-6">
       {/* Top Mode & Balance Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] px-5 py-3.5">
+      <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#091c13] px-5 py-3.5">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1 rounded-lg border border-slate-800 bg-[#070b1e] p-1 text-xs font-semibold">
+          <div className="flex items-center gap-1 rounded-lg border border-emerald-900/60 bg-[#05120c] p-1 text-xs font-semibold">
             <button
               type="button"
               onClick={() => setPlayMode('live')}
               className={`whitespace-nowrap shrink-0 rounded-md px-3 py-1.5 transition-colors ${
-                playMode === 'live' ? 'bg-sky-500 text-slate-950' : 'text-slate-300 hover:text-white'
+                playMode === 'live' ? 'bg-emerald-500 text-slate-950' : 'text-slate-300 hover:text-white'
               }`}
             >
               Live Coins
@@ -721,7 +721,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
             className={`inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
               instantMode
                 ? 'border-amber-400/50 bg-amber-400/15 text-amber-200'
-                : 'border-slate-700 bg-[#080d22] text-slate-300 hover:text-white'
+                : 'border-emerald-800/60 bg-[#06150e] text-slate-300 hover:text-white'
             }`}
           >
             <Zap className="h-3.5 w-3.5" />
@@ -734,7 +734,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
             <button
               type="button"
               onClick={() => openAuthModal('google')}
-              className="whitespace-nowrap shrink-0 rounded-lg bg-sky-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-sky-400"
+              className="whitespace-nowrap shrink-0 rounded-lg bg-emerald-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400"
             >
               Sign In for Live Coins
             </button>
@@ -760,9 +760,9 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
       {/* Main Split Arena */}
       <div className="grid gap-6 lg:grid-cols-[1.25fr_1fr]">
         {/* Left: 120fps Wheel + Controls + Pick Grid */}
-        <div className="space-y-5 rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+        <div className="space-y-5 rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
           {/* Round Header + Countdown Bar */}
-          <div className="space-y-3 border-b border-slate-800 pb-4">
+          <div className="space-y-3 border-b border-emerald-900/60 pb-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="font-display text-xl font-bold text-white">
@@ -772,11 +772,11 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                   Round {round.roundId} · 40s Pool Settlement · Non-cash credits
                 </p>
               </div>
-              <div className="flex items-center gap-2 rounded-lg border border-slate-700 bg-[#070b1e] px-3.5 py-2 font-mono tabular-nums">
+              <div className="flex items-center gap-2 rounded-lg border border-emerald-800/60 bg-[#05120c] px-3.5 py-2 font-mono tabular-nums">
                 {isLocked ? (
                   <Lock className="h-4 w-4 text-amber-400" />
                 ) : (
-                  <Timer className="h-4 w-4 text-sky-400" />
+                  <Timer className="h-4 w-4 text-emerald-400" />
                 )}
                 <span ref={timerReadoutRef} className="w-12 text-right text-lg font-bold text-white">
                   {round.secondsLeft.toFixed(1)}s
@@ -789,14 +789,14 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
               <div
                 ref={roundBarRef}
-                className={`gpu-bar h-full w-full ${isLocked ? 'bg-amber-400' : 'bg-sky-400'}`}
+                className={`gpu-bar h-full w-full ${isLocked ? 'bg-amber-400' : 'bg-emerald-400'}`}
               />
             </div>
           </div>
 
           {/* Wheel + Last Outcome + Quick Trend Bead Strip */}
           <div className="grid items-center gap-5 sm:grid-cols-[260px_1fr]">
-            <div className="flex flex-col items-center justify-center rounded-xl border border-slate-800 bg-[#080d22] p-3">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-emerald-900/60 bg-[#06150e] p-3">
               <canvas
                 ref={wheelCanvasRef}
                 width={260}
@@ -811,7 +811,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                   className={`rounded-xl border p-3.5 text-xs ${
                     lastOutcome.totalPayout > 0
                       ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-100'
-                      : 'border-slate-700 bg-[#080d22] text-slate-300'
+                      : 'border-emerald-800/60 bg-[#06150e] text-slate-300'
                   }`}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -829,7 +829,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                   </p>
                 </div>
               ) : round.lastSettled ? (
-                <div className="rounded-xl border border-slate-800 bg-[#080d22] p-3.5 text-xs">
+                <div className="rounded-xl border border-emerald-900/60 bg-[#06150e] p-3.5 text-xs">
                   <p className="font-mono text-[11px] text-slate-400">Previous Round {round.lastSettled.roundId}</p>
                   <p className="mt-1 font-display text-base font-bold text-white">
                     Result: {WHEEL_COLORS[round.lastSettled.colour].label} #{round.lastSettled.number}{' '}
@@ -844,7 +844,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-medium text-slate-300">Recent 14 Outcomes</span>
-                  <span className="font-mono text-[11px] text-sky-400">{analytics.streakText}</span>
+                  <span className="font-mono text-[11px] text-emerald-400">{analytics.streakText}</span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   {round.history.length === 0 ? (
@@ -862,7 +862,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                             : h.colour === 'violet'
                               ? 'bg-violet-600'
                               : 'bg-rose-600'
-                        } ${idx === 0 ? 'ring-2 ring-amber-300 ring-offset-2 ring-offset-[#0d142f]' : ''}`}
+                        } ${idx === 0 ? 'ring-2 ring-amber-300 ring-offset-2 ring-offset-[#091c13]' : ''}`}
                       >
                         {h.number}
                       </button>
@@ -873,7 +873,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
 
               {/* Real Distribution Metrics */}
               {round.history.length > 0 && (
-                <div className="grid grid-cols-2 gap-2.5 border-t border-slate-800/80 pt-3 text-xs font-mono tabular-nums">
+                <div className="grid grid-cols-2 gap-2.5 border-t border-emerald-900/60 pt-3 text-xs font-mono tabular-nums">
                   <div className="text-slate-300">
                     <span className="text-emerald-400">E {analytics.emeraldPct}%</span>
                     <span className="mx-1.5 text-slate-600">·</span>
@@ -890,21 +890,21 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           </div>
 
           {/* Stake Selector */}
-          <div className="space-y-2.5 border-t border-slate-800 pt-4">
+          <div className="space-y-2.5 border-t border-emerald-900/60 pt-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-300">Select Virtual Coin Stake</p>
               <div className="flex items-center gap-1.5 font-mono text-xs">
                 <button
                   type="button"
                   onClick={() => setStake((s) => Math.max(10, Math.round(s / 2)))}
-                  className="rounded-md border border-slate-700 bg-[#080d22] px-2.5 py-1 text-slate-300 hover:border-slate-500 hover:text-white"
+                  className="rounded-md border border-emerald-800/60 bg-[#06150e] px-2.5 py-1 text-slate-300 hover:border-slate-500 hover:text-white"
                 >
                   ½x
                 </button>
                 <button
                   type="button"
                   onClick={() => setStake((s) => Math.min(5000, s * 2))}
-                  className="rounded-md border border-slate-700 bg-[#080d22] px-2.5 py-1 text-slate-300 hover:border-slate-500 hover:text-white"
+                  className="rounded-md border border-emerald-800/60 bg-[#06150e] px-2.5 py-1 text-slate-300 hover:border-slate-500 hover:text-white"
                 >
                   2x
                 </button>
@@ -913,7 +913,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                     type="button"
                     disabled={isLocked || submitting}
                     onClick={() => void handleRepeatLast()}
-                    className="inline-flex items-center gap-1 rounded-md border border-sky-500/40 bg-sky-500/15 px-2.5 py-1 text-sky-300 hover:bg-sky-500/25 disabled:opacity-40"
+                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-emerald-300 hover:bg-emerald-500/25 disabled:opacity-40"
                   >
                     <RotateCcw className="h-3 w-3" />
                     Re-bet
@@ -934,7 +934,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                   className={`gpu-smooth whitespace-nowrap shrink-0 rounded-lg border px-3.5 py-2 font-mono text-xs font-semibold transition-all duration-150 active:scale-95 ${
                     stake === amt
                       ? 'border-amber-400 bg-amber-400/15 text-amber-300'
-                      : 'border-slate-700 bg-[#080d22] text-slate-300 hover:border-slate-500'
+                      : 'border-emerald-800/60 bg-[#06150e] text-slate-300 hover:border-slate-500'
                   }`}
                 >
                   {amt}
@@ -993,7 +993,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                       type="button"
                       disabled={submitting || isLocked}
                       onClick={() => handlePickTap(opt.id)}
-                      className={`gpu-smooth flex items-center justify-between rounded-xl border border-slate-700 bg-[#080d22] px-4 py-3 text-left transition-all duration-150 hover:border-sky-400 active:scale-95 disabled:opacity-50 ${
+                      className={`gpu-smooth flex items-center justify-between rounded-xl border border-emerald-800/60 bg-[#06150e] px-4 py-3 text-left transition-all duration-150 hover:border-emerald-400 active:scale-95 disabled:opacity-50 ${
                         isSelected ? 'border-amber-400 ring-1 ring-amber-300' : ''
                       }`}
                     >
@@ -1005,7 +1005,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                           </p>
                         )}
                       </div>
-                      <span className="font-mono text-xs font-semibold text-sky-300">{opt.mult}</span>
+                      <span className="font-mono text-xs font-semibold text-emerald-300">{opt.mult}</span>
                     </button>
                   );
                 })}
@@ -1037,7 +1037,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                         type="button"
                         disabled={submitting || isLocked}
                         onClick={() => handlePickTap(numStr)}
-                        className={`gpu-smooth flex flex-col items-center justify-center rounded-lg border bg-[#080d22] py-2.5 font-mono transition-all duration-150 hover:-translate-y-0.5 active:scale-95 disabled:opacity-50 ${borderColor} ${
+                        className={`gpu-smooth flex flex-col items-center justify-center rounded-lg border bg-[#06150e] py-2.5 font-mono transition-all duration-150 hover:-translate-y-0.5 active:scale-95 disabled:opacity-50 ${borderColor} ${
                           isSelected || activeAmt > 0 ? 'ring-2 ring-amber-300' : ''
                         }`}
                       >
@@ -1070,12 +1070,12 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                       type="button"
                       disabled={submitting || isLocked}
                       onClick={() => handlePickTap(opt.id)}
-                      className={`gpu-smooth rounded-xl border border-sky-500/40 bg-sky-500/10 p-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:bg-sky-500/20 active:scale-95 disabled:opacity-50 ${
+                      className={`gpu-smooth rounded-xl border border-emerald-500/40 bg-emerald-500/10 p-3.5 text-left transition-all duration-150 hover:-translate-y-0.5 hover:bg-emerald-500/20 active:scale-95 disabled:opacity-50 ${
                         isSelected ? 'ring-2 ring-amber-300' : ''
                       }`}
                     >
                       <p className="font-display text-sm font-bold text-white">{opt.label}</p>
-                      <p className="font-mono text-xs text-sky-300">
+                      <p className="font-mono text-xs text-emerald-300">
                         {opt.mult} Virtual Reward {activeAmt > 0 ? `· Locked ${activeAmt}` : ''}
                       </p>
                     </button>
@@ -1097,7 +1097,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                       className={`gpu-smooth rounded-lg border py-3 font-mono text-base font-bold transition-all duration-150 active:scale-95 disabled:opacity-50 ${
                         isSelected || activeAmt > 0
                           ? 'border-amber-400 bg-amber-400/20 text-amber-300'
-                          : 'border-slate-700 bg-[#080d22] text-slate-100 hover:-translate-y-0.5 hover:border-sky-400'
+                          : 'border-emerald-800/60 bg-[#06150e] text-slate-100 hover:-translate-y-0.5 hover:border-emerald-400'
                       }`}
                     >
                       <span>{num}</span>
@@ -1138,7 +1138,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
               type="button"
               disabled={submitting || isLocked}
               onClick={() => void placePrediction(pendingPick)}
-              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-5 py-3 text-sm font-bold text-slate-950 transition-colors hover:bg-sky-400 disabled:opacity-50"
+              className="inline-flex w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-50"
             >
               <Sparkles className="h-4 w-4" />
               {submitting
@@ -1148,7 +1148,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           )}
 
           {/* Server Settlement Audit Hash */}
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-slate-800 bg-[#070b1e] p-3 text-xs text-slate-400">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-emerald-900/60 bg-[#05120c] p-3 text-xs text-slate-400">
             <div className="flex min-w-0 items-start gap-2.5">
               <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-400" />
               <div className="min-w-0">
@@ -1159,7 +1159,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
             <button
               type="button"
               onClick={() => void copySeedHash()}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-[#080d22] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:text-white"
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-emerald-800/60 bg-[#06150e] px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:text-white"
             >
               <Copy className="h-3 w-3" />
               {copiedHash ? 'Copied' : 'Copy'}
@@ -1170,10 +1170,10 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
         {/* Right: Active Slip + Settled History & Verifier */}
         <div className="space-y-5">
           {/* Current Round Active Bets */}
-          <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
+            <div className="flex items-center justify-between border-b border-emerald-900/60 pb-3">
               <div className="flex items-center gap-2">
-                <TrendingUp className="h-4 w-4 text-sky-400" />
+                <TrendingUp className="h-4 w-4 text-emerald-400" />
                 <h4 className="font-display text-base font-semibold text-white">Active Round Slip</h4>
               </div>
               <span className="font-mono text-xs text-slate-400">{currentRoundPicks.length}/6 picks</span>
@@ -1188,7 +1188,7 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                 {currentRoundPicks.map((p) => (
                   <div
                     key={p.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-[#080d22] px-3 py-2 text-xs"
+                    className="flex items-center justify-between rounded-lg border border-emerald-900/60 bg-[#06150e] px-3 py-2 text-xs"
                   >
                     <div>
                       <span className="font-semibold text-white">{formatPickLabel(p.pick)}</span>
@@ -1207,8 +1207,8 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
           </div>
 
           {/* History + Seed Verification */}
-          <div className="rounded-xl border border-slate-800 bg-[#0d142f] p-5">
-            <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+          <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
+            <div className="flex items-center justify-between border-b border-emerald-900/60 pb-3">
               <div className="flex items-center gap-2">
                 <History className="h-4 w-4 text-amber-300" />
                 <h4 className="font-display text-base font-semibold text-white">Recent Settled Rounds</h4>
@@ -1227,8 +1227,8 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
                     onClick={() => void verifySeedItem(h)}
                     className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                       inspectedHistory?.roundId === h.roundId
-                        ? 'border-sky-500/60 bg-sky-500/10'
-                        : 'border-slate-800 bg-[#080d22] hover:border-slate-700'
+                        ? 'border-emerald-500/60 bg-emerald-500/10'
+                        : 'border-emerald-900/60 bg-[#06150e] hover:border-emerald-800/60'
                     }`}
                   >
                     <span className="font-mono text-slate-400">{h.roundId}</span>
@@ -1253,9 +1253,9 @@ export function PredictionGames({ mode }: { mode: 'colour_game' | 'number_game' 
             </div>
 
             {inspectedHistory && (
-              <div className="mt-4 space-y-2 rounded-lg border border-slate-700 bg-[#070b1e] p-3.5 text-[11px]">
+              <div className="mt-4 space-y-2 rounded-lg border border-emerald-800/60 bg-[#05120c] p-3.5 text-[11px]">
                 <div className="flex items-center justify-between">
-                  <span className="font-mono font-semibold text-sky-300">
+                  <span className="font-mono font-semibold text-emerald-300">
                     Fairness Check · {inspectedHistory.roundId}
                   </span>
                   {verifyingHash ? (

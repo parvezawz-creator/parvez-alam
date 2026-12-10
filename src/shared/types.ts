@@ -1,7 +1,7 @@
 export type GameId =
-  | 'ludo'
   | 'chess'
   | 'carrom'
+  | 'ludo'
   | 'pool'
   | 'fantasy_cricket'
   | 'cricket_live'
@@ -72,7 +72,9 @@ export type CoinTransactionType =
   | 'tournament_win'
   | 'admin_credit'
   | 'admin_debit'
-  | 'refund';
+  | 'refund'
+  | 'deposit_credit'
+  | 'withdrawal_hold';
 
 export type CoinBucket = 'main' | 'bonus' | 'promo';
 
@@ -325,6 +327,38 @@ export interface SupportTicket {
   status: SupportTicketStatus;
   adminReply: string;
   repliedBy: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export interface UpiPaymentSettings {
+  id: string;
+  upiId: string;
+  upiName: string;
+  minDeposit: number;
+  minWithdrawal: number;
+  depositNote: string;
+  enabled: boolean;
+  updatedBy: string;
+  updatedAt?: unknown;
+}
+
+export type PaymentRequestType = 'deposit' | 'withdrawal';
+export type PaymentRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface PaymentRequest {
+  id: string;
+  userId: string;
+  userDisplayName: string;
+  userEmail: string;
+  type: PaymentRequestType;
+  amount: number;
+  upiId: string;
+  utrNumber: string;
+  note: string;
+  status: PaymentRequestStatus;
+  adminNote: string;
+  processedBy: string;
   createdAt?: unknown;
   updatedAt?: unknown;
 }

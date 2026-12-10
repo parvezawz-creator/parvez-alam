@@ -73,9 +73,9 @@ export function FootballGame({ entryFee }: { entryFee: number }) {
       if (ctx) {
         // Sky & Stadium backdrop
         const sky = ctx.createLinearGradient(0, 0, 0, FH);
-        sky.addColorStop(0, '#071326');
-        sky.addColorStop(0.56, '#0a2239');
-        sky.addColorStop(0.57, '#064e3b');
+        sky.addColorStop(0, '#041a10');
+        sky.addColorStop(0.56, '#062e1e');
+        sky.addColorStop(0.57, '#065f46');
         sky.addColorStop(1, '#043927');
         ctx.fillStyle = sky;
         ctx.fillRect(0, 0, FW, FH);
@@ -121,8 +121,8 @@ export function FootballGame({ entryFee }: { entryFee: number }) {
         // Hover zone highlight
         if (hoverRef.current !== null && !flightRef.current.active) {
           const hz = ZONES[hoverRef.current];
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.18)';
-          ctx.strokeStyle = '#38bdf8';
+          ctx.fillStyle = 'rgba(16, 185, 129, 0.22)';
+          ctx.strokeStyle = '#34d399';
           ctx.lineWidth = 2;
           ctx.beginPath();
           ctx.arc(hz.tx, hz.ty, 22, 0, Math.PI * 2);
@@ -161,7 +161,7 @@ export function FootballGame({ entryFee }: { entryFee: number }) {
         ctx.beginPath();
         ctx.arc(0, -30, 8, 0, Math.PI * 2);
         ctx.fill();
-        ctx.fillStyle = '#38bdf8';
+        ctx.fillStyle = '#10b981';
         ctx.beginPath();
         ctx.arc(-18, -10, 6, 0, Math.PI * 2);
         ctx.arc(18, -10, 6, 0, Math.PI * 2);
@@ -299,12 +299,12 @@ export function FootballGame({ entryFee }: { entryFee: number }) {
       <MultiplayerRoomBar gameId="football" entryFee={entryFee} onPracticeStart={resetMatch} />
 
       <div className="grid gap-6 lg:grid-cols-[1.35fr_1fr]">
-        <div className="space-y-4 rounded-xl border border-slate-800 bg-[#081526] p-4">
+        <div className="space-y-4 rounded-xl border border-emerald-900/60 bg-[#061810] p-4">
           <canvas
             ref={canvasRef}
             width={FW}
             height={FH}
-            className="mx-auto aspect-[520/310] w-full max-w-[560px] rounded-xl border border-slate-700/80"
+            className="mx-auto aspect-[520/310] w-full max-w-[560px] rounded-xl border border-emerald-800/60"
           />
 
           <div className="grid grid-cols-3 gap-2.5">
@@ -324,7 +324,7 @@ export function FootballGame({ entryFee }: { entryFee: number }) {
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
                       : wasKeeper
                         ? 'border-rose-400 bg-rose-500/20 text-rose-200'
-                        : 'border-slate-700 bg-slate-900/70 text-slate-200 hover:-translate-y-0.5 hover:border-sky-400 hover:bg-sky-500/20'
+                        : 'border-emerald-800/60 bg-[#06150e] text-slate-200 hover:-translate-y-0.5 hover:border-emerald-400 hover:bg-emerald-500/20'
                   }`}
                 >
                   <span>
@@ -337,19 +337,19 @@ export function FootballGame({ entryFee }: { entryFee: number }) {
           <p className="text-center text-sm text-slate-300">{botShotText}</p>
         </div>
 
-        <div className="flex flex-col justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] p-5">
+        <div className="flex flex-col justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
           <div>
             <div className="flex items-center justify-between">
               <h3 className="font-display text-lg font-semibold text-white">Penalty Shootout</h3>
-              <span className="font-mono text-xs text-sky-400">Kick {Math.min(round, 5)}/5</span>
+              <span className="font-mono text-xs text-emerald-400">Kick {Math.min(round, 5)}/5</span>
             </div>
 
             <div className="mt-4 grid grid-cols-2 gap-3">
-              <div className="rounded-lg border border-slate-800 bg-[#080d22] p-3 text-center">
+              <div className="rounded-lg border border-emerald-900/60 bg-[#06150e] p-3 text-center">
                 <p className="text-xs text-slate-400">Your Goals</p>
-                <p className="mt-1 font-mono text-3xl font-bold tabular-nums text-sky-400">{myScore}</p>
+                <p className="mt-1 font-mono text-3xl font-bold tabular-nums text-emerald-400">{myScore}</p>
               </div>
-              <div className="rounded-lg border border-slate-800 bg-[#080d22] p-3 text-center">
+              <div className="rounded-lg border border-emerald-900/60 bg-[#06150e] p-3 text-center">
                 <p className="text-xs text-slate-400">Opponent</p>
                 <p className="mt-1 font-mono text-3xl font-bold tabular-nums text-amber-300">{botScore}</p>
               </div>

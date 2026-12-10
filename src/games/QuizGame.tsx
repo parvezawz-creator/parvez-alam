@@ -105,10 +105,10 @@ export function QuizGame({ entryFee }: { entryFee: number }) {
   const current = questions[qIndex];
 
   return (
-    <div className="mx-auto max-w-2xl rounded-xl border border-slate-800 bg-[#0d142f] p-6">
+    <div className="mx-auto max-w-2xl rounded-xl border border-emerald-900/60 bg-[#091c13] p-6">
       {!sessionId || finished ? (
         <div className="space-y-4 text-center">
-          <Brain className="mx-auto h-10 w-10 text-sky-400" />
+          <Brain className="mx-auto h-10 w-10 text-emerald-400" />
           <h3 className="font-display text-2xl font-bold text-white">
             {finished ? `Quiz Complete · ${score} Points` : 'Quiz Blitz Arena'}
           </h3>
@@ -120,16 +120,16 @@ export function QuizGame({ entryFee }: { entryFee: number }) {
           <button
             type="button"
             onClick={startQuiz}
-            className="gpu-smooth inline-flex items-center gap-2 rounded-lg bg-sky-500 px-5 py-3 text-sm font-semibold text-slate-950 transition-transform duration-150 hover:bg-sky-400 active:scale-95"
+            className="gpu-smooth inline-flex items-center gap-2 rounded-lg bg-emerald-500 px-5 py-3 text-sm font-semibold text-slate-950 transition-transform duration-150 hover:bg-emerald-400 active:scale-95"
           >
             <Play className="h-4 w-4" /> {finished ? `Play Again (${entryFee} Coins)` : `Start Quiz (${entryFee} Coins)`}
           </button>
         </div>
       ) : (
         <div className="space-y-5">
-          <div className="space-y-2.5 border-b border-slate-800 pb-3">
+          <div className="space-y-2.5 border-b border-emerald-900/60 pb-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="font-mono text-sky-400">
+              <span className="font-mono text-emerald-400">
                 Question {qIndex + 1}/{questions.length} · {current.category}
               </span>
               <div className="flex items-center gap-4 font-mono tabular-nums">
@@ -141,7 +141,7 @@ export function QuizGame({ entryFee }: { entryFee: number }) {
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
               <div
                 ref={timerBarRef}
-                className={`gpu-bar h-full w-full ${timeLeft <= 4 ? 'bg-rose-500' : 'bg-sky-400'}`}
+                className={`gpu-bar h-full w-full ${timeLeft <= 4 ? 'bg-rose-500' : 'bg-emerald-400'}`}
               />
             </div>
           </div>
@@ -150,7 +150,7 @@ export function QuizGame({ entryFee }: { entryFee: number }) {
 
           <div className="grid gap-3">
             {current.options.map((opt, idx) => {
-              let cls = 'border-slate-700 bg-[#080d22] text-slate-100 hover:border-sky-400';
+              let cls = 'border-emerald-800/60 bg-[#06150e] text-slate-100 hover:border-emerald-400';
               if (feedback) {
                 if (idx === feedback.correctIndex) cls = 'border-emerald-400 bg-emerald-500/20 text-emerald-200';
                 else if (idx === feedback.chosen) cls = 'border-rose-400 bg-rose-500/20 text-rose-200';

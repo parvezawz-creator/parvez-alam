@@ -16,7 +16,7 @@ import { usePlatform } from '../context/PlatformContext.tsx';
 import { HERO_BANNER_IMAGE, TOURNAMENT_TROPHY_IMAGE } from '../lib/gameImages.ts';
 import type { GameConfig, GameId } from '../shared/types.ts';
 
-const FEATURED_GAME_IDS: GameId[] = ['ludo', 'colour_game', 'andar_bahar', 'chess'];
+const FEATURED_GAME_IDS: GameId[] = ['chess', 'carrom', 'ludo', 'pool'];
 
 interface WebsiteLandingViewProps {
   onLaunchGame: (game: GameConfig) => void;
@@ -25,20 +25,20 @@ interface WebsiteLandingViewProps {
 
 const WEBSITE_FAQS = [
   {
-    q: 'Are MALAMAL 365 coins real money or redeemable for cash?',
+    q: 'Are DHOOM coins real money or redeemable for cash?',
     a: 'No. Every coin in your Virtual Wallet is a non-transferable entertainment credit with zero monetary value, zero withdrawals, and zero real-money wagering.',
   },
   {
-    q: 'How do I install MALAMAL 365 on Android or iPhone?',
+    q: 'How do I install DHOOM on Android or iPhone?',
     a: 'Tap Download Android APK in the Mobile Download section to install the verified APK release (or download the full Flutter Android project kit). On iPhone, iPad, or Chrome desktop/Android, tap Install Instant App (PWA) for full-screen home screen access.',
   },
   {
-    q: 'How are Chess timers, Ludo dice rolls, and Prediction rounds secured?',
-    a: 'All critical match state runs on the server: Ludo uses server CSPRNG rolls, Grandmaster Chess enforces 10-minute rapid clocks, Prediction rounds publish SHA-256 seed commitments prior to settlement, and every win issues an HMAC-signed receipt.',
+    q: 'How are Colour Prediction, Number Pulse, and Andar Bahar rounds secured?',
+    a: 'All critical match state runs on the server: Prediction and Andar Bahar rounds publish SHA-256 seed commitments prior to settlement, multiplayer rooms validate turn authority and escrow, and every win issues an HMAC-signed receipt.',
   },
   {
     q: 'Where can I get help for coin credits, APK installation, or gameplay bugs?',
-    a: 'Open the Help & Support Center to submit a categorized ticket directly to the MALAMAL 365 Admin Support Desk and track live staff replies inside your account.',
+    a: 'Open the Help & Support Center to submit a categorized ticket directly to the DHOOM Admin Support Desk and track live staff replies inside your account.',
   },
 ];
 
@@ -92,24 +92,24 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
   return (
     <div className="space-y-12">
       {/* 1. Website Hero Showcase */}
-      <section className="overflow-hidden rounded-2xl border border-slate-800 bg-[#0d142f]">
+      <section className="overflow-hidden rounded-2xl border border-emerald-900/60 bg-[#091c13]">
         <div className="grid items-stretch lg:grid-cols-12">
           <div className="flex flex-col justify-center p-6 sm:p-10 lg:col-span-6 lg:p-12">
-            <p className="font-mono text-xs font-semibold tracking-wide text-sky-400">
+            <p className="font-mono text-xs font-semibold tracking-wide text-emerald-400">
               {gameConfigs.length} Server-Authoritative Games · Web, Android APK &amp; iOS
             </p>
             <h1 className="mt-3 max-w-xl font-display text-[clamp(2.15rem,4vw,3.5rem)] leading-[1.08] font-extrabold tracking-tight text-white [text-wrap:balance]">
               Competitive Multi-Game Arena for Virtual Coin Play
             </h1>
             <p className="mt-4 max-w-lg text-sm leading-relaxed text-slate-300 sm:text-base">
-              Play Royal Ludo, Colour Prediction, Andar Bahar, Candy Crush 2P, 10-minute Rapid Chess, Carrom, Pool, Cricket, and Tournaments inside our unified Game Lobby.
+              Play real user-vs-user Chess, Carrom, Ludo, and 8 Ball Pool with coin rooms &amp; shareable room codes — zero bots — plus Colour Prediction, Number Pulse, Andar Bahar, Cricket, and Tournaments.
             </p>
 
             <div className="mt-7 flex flex-wrap items-center gap-3.5">
               <button
                 type="button"
                 onClick={() => onNavigateSection('games')}
-                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-sky-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-sky-400"
+                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-emerald-500 px-5 py-2.5 text-sm font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
               >
                 <Gamepad2 className="h-4 w-4" />
                 Open Game Lobby ({gameConfigs.length})
@@ -129,7 +129,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
                 <button
                   type="button"
                   onClick={() => openAuthModal('google')}
-                  className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:text-white"
+                  className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-4 py-2.5 text-sm font-semibold text-slate-200 transition-colors hover:border-slate-600 hover:text-white"
                 >
                   Log In / Sign Up
                 </button>
@@ -138,14 +138,14 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
               <button
                 type="button"
                 onClick={() => (isAdmin ? onNavigateSection('admin') : openAuthModal('admin'))}
-                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-amber-400/40 bg-[#080d22] px-4 py-2.5 text-sm font-semibold text-amber-300 transition-colors hover:border-amber-400 hover:text-amber-200"
+                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-amber-400/40 bg-[#06150e] px-4 py-2.5 text-sm font-semibold text-amber-300 transition-colors hover:border-amber-400 hover:text-amber-200"
               >
                 <Lock className="h-4 w-4" />
                 {isAdmin ? 'Admin Console' : 'Admin Login'}
               </button>
             </div>
 
-            <div className="mt-6 border-t border-slate-800/80 pt-5">
+            <div className="mt-6 border-t border-emerald-900/60 pt-5">
               <MobileInstallActions compact />
             </div>
           </div>
@@ -153,22 +153,22 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
           <div className="relative min-h-[260px] lg:col-span-6">
             <img
               src={HERO_BANNER_IMAGE}
-              alt="MALAMAL 365 esports gaming arena"
+              alt="DHOOM esports gaming arena"
               referrerPolicy="no-referrer"
               className="h-full w-full object-cover"
             />
-            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#0d142f] via-[#0d142f]/40 to-transparent" />
+            <div className="pointer-events-none absolute inset-0 bg-gradient-to-r from-[#091c13] via-[#091c13]/40 to-transparent" />
           </div>
         </div>
 
         {/* Anchored 4-Column Proof Strip */}
-        <div className="grid grid-cols-2 divide-y divide-slate-800/80 border-t border-slate-800 bg-[#080d22]/85 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+        <div className="grid grid-cols-2 divide-y divide-emerald-900/60 border-t border-emerald-900/60 bg-[#06150e]/85 sm:grid-cols-4 sm:divide-x sm:divide-y-0">
           <div className="px-5 py-4">
             <p className="font-mono text-lg font-bold tabular-nums text-white sm:text-xl">{gameConfigs.length} Modules</p>
-            <p className="mt-0.5 text-xs text-slate-400">Board, Cards, Cricket &amp; Arcade</p>
+            <p className="mt-0.5 text-xs text-slate-400">Chess, Ludo, Carrom, Pool &amp; More</p>
           </div>
           <div className="px-5 py-4">
-            <p className="font-mono text-lg font-bold tabular-nums text-sky-400 sm:text-xl">100% Server</p>
+            <p className="font-mono text-lg font-bold tabular-nums text-emerald-400 sm:text-xl">100% Server</p>
             <p className="mt-0.5 text-xs text-slate-400">CSPRNG &amp; HMAC Receipts</p>
           </div>
           <div className="px-5 py-4">
@@ -191,7 +191,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
           className="grid gap-4 md:grid-cols-3"
         >
           {cricketLive && (
-            <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] p-4">
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-4">
               <div className="min-w-0">
                 <p className="font-mono text-[11px] font-semibold text-emerald-400">
                   Cricket Scoreboard · {cricketLive.series}
@@ -204,7 +204,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
               <button
                 type="button"
                 onClick={() => quickLaunchById('cricket_live')}
-                className="whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-3 py-1.5 text-xs font-semibold text-sky-300 hover:border-sky-500/50 hover:text-white"
+                className="whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:border-emerald-500/50 hover:text-white"
               >
                 Watch Live →
               </button>
@@ -212,9 +212,9 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
           )}
 
           {colourRound && (
-            <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] p-4">
+            <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-4">
               <div className="min-w-0">
-                <p className="font-mono text-[11px] font-semibold text-sky-400">
+                <p className="font-mono text-[11px] font-semibold text-emerald-400">
                   Colour Arena · Round #{colourRound.roundId.slice(-5)}
                 </p>
                 <p className="mt-1 truncate font-display text-base font-bold text-white">
@@ -227,14 +227,14 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
               <button
                 type="button"
                 onClick={() => quickLaunchById('colour_game')}
-                className="whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-3 py-1.5 text-xs font-semibold text-sky-300 hover:border-sky-500/50 hover:text-white"
+                className="whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:border-emerald-500/50 hover:text-white"
               >
                 Join Round →
               </button>
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-4 rounded-xl border border-slate-800 bg-[#0d142f] p-4">
+          <div className="flex items-center justify-between gap-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-4">
             <div className="min-w-0">
               <p className="font-mono text-[11px] font-semibold text-amber-300">
                 Championship Brackets · {openTournaments.length} Open
@@ -246,7 +246,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
             <button
               type="button"
               onClick={() => onNavigateSection('tournaments')}
-              className="whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-3 py-1.5 text-xs font-semibold text-sky-300 hover:border-sky-500/50 hover:text-white"
+              className="whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-3 py-1.5 text-xs font-semibold text-emerald-300 hover:border-emerald-500/50 hover:text-white"
             >
               View Cups →
             </button>
@@ -258,7 +258,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
       <section id="games-showcase" className="space-y-6 scroll-mt-24">
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div>
-            <p className="font-mono text-xs font-semibold text-sky-400">Featured Spotlight</p>
+            <p className="font-mono text-xs font-semibold text-emerald-400">Featured Spotlight</p>
             <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
               Top Played Arenas
             </h2>
@@ -267,7 +267,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
           <button
             type="button"
             onClick={() => onNavigateSection('games')}
-            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-sky-500/40 bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-300 transition-colors hover:bg-sky-500/25 hover:text-white"
+            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-300 transition-colors hover:bg-emerald-500/25 hover:text-white"
           >
             <Gamepad2 className="h-3.5 w-3.5" />
             View All {gameConfigs.length} Games in Lobby
@@ -280,7 +280,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
             <article
               key={game.id}
               onClick={() => onLaunchGame(game)}
-              className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-slate-800 bg-[#0d142f] transition-transform duration-200 hover:-translate-y-0.5 hover:border-sky-500/50"
+              className="group flex cursor-pointer flex-col overflow-hidden rounded-xl border border-emerald-900/60 bg-[#091c13] transition-transform duration-200 hover:-translate-y-0.5 hover:border-emerald-500/50"
             >
               <GameArtwork gameId={game.id} title={game.name} className="h-40 w-full" />
               <div className="flex flex-1 flex-col justify-between p-4">
@@ -302,9 +302,9 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
                   </p>
                 </div>
 
-                <div className="mt-4 flex items-center justify-between border-t border-slate-800/80 pt-3">
-                  <span className="font-mono text-xs text-sky-400">{game.rewardMultiplier}x Reward</span>
-                  <span className="text-xs font-semibold text-white group-hover:text-sky-300">
+                <div className="mt-4 flex items-center justify-between border-t border-emerald-900/60 pt-3">
+                  <span className="font-mono text-xs text-emerald-400">{game.rewardMultiplier}x Reward</span>
+                  <span className="text-xs font-semibold text-white group-hover:text-emerald-300">
                     Play Now →
                   </span>
                 </div>
@@ -317,7 +317,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
       {/* 4. Asymmetric Ecosystem Bento Grid */}
       <section className="space-y-6">
         <div>
-          <p className="font-mono text-xs font-semibold text-sky-400">Platform Architecture &amp; Controls</p>
+          <p className="font-mono text-xs font-semibold text-emerald-400">Platform Architecture &amp; Controls</p>
           <h2 className="mt-1 font-display text-2xl font-bold tracking-tight text-white sm:text-3xl">
             Built for Fair Multiplayer, Mobile APK &amp; Governance
           </h2>
@@ -325,22 +325,22 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
 
         <div className="grid gap-5 lg:grid-cols-12">
           {/* Card 01 */}
-          <div className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0d142f] p-6 lg:col-span-7">
+          <div className="flex flex-col justify-between rounded-2xl border border-emerald-900/60 bg-[#091c13] p-6 lg:col-span-7">
             <div>
-              <p className="font-mono text-xs font-semibold text-sky-400">01. Server-Authoritative Engine</p>
+              <p className="font-mono text-xs font-semibold text-emerald-400">01. Server-Authoritative Engine</p>
               <h3 className="mt-2 font-display text-xl font-bold text-white">
                 Verified Multiplayer Rooms &amp; 60fps Skill Physics
               </h3>
               <p className="mt-2.5 text-sm leading-relaxed text-slate-300">
-                Every WebSocket room coordinates reconnection, turn authority, and coin escrow on the server. Ludo rolls use cryptographic RNG, Grandmaster Chess enforces 10-minute rapid clocks, and Carrom, 8 Ball Pool, and Neon Breaker run smooth delta-time canvas physics.
+                Every WebSocket room coordinates reconnection, turn authority, and coin escrow on the server. Colour Prediction, Number Pulse, and Andar Bahar publish SHA-256 seed commitments before settlement, while Candy Crush 2P, Football, and Neon Breaker run smooth 60fps skill physics.
               </p>
-              <div className="mt-5 grid grid-cols-3 gap-3 border-t border-slate-800/80 pt-4 text-xs">
+              <div className="mt-5 grid grid-cols-3 gap-3 border-t border-emerald-900/60 pt-4 text-xs">
                 <div>
-                  <p className="font-mono font-bold tabular-nums text-white">10:00</p>
-                  <p className="text-slate-400">Rapid Chess Clocks</p>
+                  <p className="font-mono font-bold tabular-nums text-white">60fps</p>
+                  <p className="text-slate-400">Skill Physics Engine</p>
                 </div>
                 <div>
-                  <p className="font-mono font-bold tabular-nums text-sky-400">SHA-256</p>
+                  <p className="font-mono font-bold tabular-nums text-emerald-400">SHA-256</p>
                   <p className="text-slate-400">Seed Commitments</p>
                 </div>
                 <div>
@@ -353,31 +353,31 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
               <button
                 type="button"
                 onClick={() => onNavigateSection('standings')}
-                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-sky-500/50 hover:text-white"
+                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-white"
               >
                 View Global Standings →
               </button>
               <button
                 type="button"
-                onClick={() => quickLaunchById('chess')}
-                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-sky-500/15 px-4 py-2 text-xs font-semibold text-sky-300 hover:bg-sky-500/25"
+                onClick={() => quickLaunchById('candy_crush')}
+                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-emerald-500/15 px-4 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
               >
-                Play Grandmaster Chess
+                Play Candy Crush 2P
               </button>
             </div>
           </div>
 
           {/* Card 02 */}
-          <div className="relative overflow-hidden rounded-2xl border border-slate-800 bg-[#0d142f] lg:col-span-5">
+          <div className="relative overflow-hidden rounded-2xl border border-emerald-900/60 bg-[#091c13] lg:col-span-5">
             <div className="grid h-full sm:grid-cols-12 lg:grid-cols-1">
               <div className="relative h-44 sm:col-span-5 sm:h-auto lg:h-40">
                 <img
                   src={TOURNAMENT_TROPHY_IMAGE}
-                  alt="MALAMAL 365 Championship Trophy and Virtual Coins"
+                  alt="DHOOM Championship Trophy and Virtual Coins"
                   referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#0d142f] via-[#0d142f]/25 to-transparent" />
+                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-[#091c13] via-[#091c13]/25 to-transparent" />
               </div>
               <div className="flex flex-col justify-between p-6 sm:col-span-7">
                 <div>
@@ -401,7 +401,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
                   <button
                     type="button"
                     onClick={() => onNavigateSection('tournaments')}
-                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-slate-700 bg-[#080d22] px-3.5 py-2 text-xs font-semibold text-slate-200 hover:text-white"
+                    className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-3.5 py-2 text-xs font-semibold text-slate-200 hover:text-white"
                   >
                     <Trophy className="h-3.5 w-3.5 text-amber-300" />
                     Tournaments
@@ -412,7 +412,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
           </div>
 
           {/* Card 03 */}
-          <div className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0d142f] p-6 lg:col-span-5">
+          <div className="flex flex-col justify-between rounded-2xl border border-emerald-900/60 bg-[#091c13] p-6 lg:col-span-5">
             <div>
               <p className="font-mono text-xs font-semibold text-emerald-400">03. Mobile &amp; Native Delivery</p>
               <h3 className="mt-2 flex items-center gap-2 font-display text-xl font-bold text-white">
@@ -425,11 +425,11 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
             </div>
             <div className="mt-5 space-y-4">
               <MobileInstallActions />
-              <div className="border-t border-slate-800/80 pt-3">
+              <div className="border-t border-emerald-900/60 pt-3">
                 <button
                   type="button"
                   onClick={() => onNavigateSection('docs')}
-                  className="text-xs font-semibold text-sky-400 hover:text-sky-300"
+                  className="text-xs font-semibold text-emerald-400 hover:text-emerald-300"
                 >
                   Inspect Architecture, Schema &amp; Flutter Source →
                 </button>
@@ -438,11 +438,11 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
           </div>
 
           {/* Card 04: FAQ & Help Desk */}
-          <div className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-[#0d142f] p-6 lg:col-span-7">
+          <div className="flex flex-col justify-between rounded-2xl border border-emerald-900/60 bg-[#091c13] p-6 lg:col-span-7">
             <div>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <p className="font-mono text-xs font-semibold text-violet-300">04. Player Support &amp; FAQs</p>
+                  <p className="font-mono text-xs font-semibold text-emerald-300">04. Player Support &amp; FAQs</p>
                   <h3 className="mt-1 font-display text-xl font-bold text-white">
                     Help Desk &amp; Platform Transparency
                   </h3>
@@ -450,14 +450,14 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
                 <button
                   type="button"
                   onClick={() => onNavigateSection('support')}
-                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-violet-400/40 bg-violet-500/15 px-3.5 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-500/25"
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 hover:bg-emerald-500/25"
                 >
-                  <HelpCircle className="h-3.5 w-3.5 text-violet-300" />
+                  <HelpCircle className="h-3.5 w-3.5 text-emerald-300" />
                   Open Help &amp; Support
                 </button>
               </div>
 
-              <div className="mt-4 divide-y divide-slate-800/80 border-t border-slate-800/80">
+              <div className="mt-4 divide-y divide-emerald-900/60 border-t border-emerald-900/60">
                 {WEBSITE_FAQS.map((item, idx) => {
                   const isOpen = openFaqIdx === idx;
                   return (
@@ -465,12 +465,12 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
                       <button
                         type="button"
                         onClick={() => setOpenFaqIdx(isOpen ? -1 : idx)}
-                        className="flex w-full items-center justify-between gap-4 text-left text-sm font-semibold text-slate-100 hover:text-sky-300"
+                        className="flex w-full items-center justify-between gap-4 text-left text-sm font-semibold text-slate-100 hover:text-emerald-300"
                       >
                         <span>{item.q}</span>
                         <ChevronDown
                           className={`h-4 w-4 shrink-0 text-slate-400 transition-transform ${
-                            isOpen ? 'rotate-180 text-sky-400' : ''
+                            isOpen ? 'rotate-180 text-emerald-400' : ''
                           }`}
                         />
                       </button>
@@ -483,7 +483,7 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
               </div>
             </div>
 
-            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-800/80 pt-3 text-xs text-slate-400">
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-emerald-900/60 pt-3 text-xs text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />
                 Protected by Firestore Rules &amp; Role-Based Admin Controls

@@ -113,14 +113,14 @@ function hashSeedUint32(seed: string): number {
 }
 
 /**
- * Deterministic per-slot (45% higher-win / 55% lower-win) check so ALL connected
+ * Deterministic per-slot (80% maximum-bet loss / 20% higher-bet win) check so ALL connected
  * browsers/devices agree on whether a UTC epoch slot lets the higher-staked option win.
  */
 export function isStandaloneHigherWinSlot(
   gameId: 'colour_game' | 'number_game' | 'andar_bahar',
   slot: number
 ): boolean {
-  return hashSeedUint32(`higher_win:${gameId}:${slot}`) % 20 < 9;
+  return hashSeedUint32(`higher_win:${gameId}:${slot}`) % 10 < 2;
 }
 
 function deterministicNumberForSlot(gameId: 'colour_game' | 'number_game', slot: number): number {
@@ -588,7 +588,7 @@ export class StandaloneRoundManager {
     const step = Math.floor(nowMs / 5000);
     return {
       matchId: 'ind_vs_aus_t20',
-      series: 'MALAMAL T20 Champions Series',
+      series: 'DHOOM T20 Champions Series',
       teamA: 'IND-XI',
       teamB: 'AUS-XI',
       battingTeam: 'IND-XI',

@@ -5,6 +5,29 @@ import {
   createInitialCandyDuelState,
   resolveCandySwap,
 } from '../shared/candyEngine.ts';
+import {
+  applyChessMove,
+  createInitialChessState,
+  type ChessPieceType,
+  type ChessState,
+} from '../shared/chessEngine.ts';
+import {
+  createInitialCarromState,
+  executeCarromShot,
+  type CarromState,
+} from '../shared/carromEngine.ts';
+import {
+  createInitialLudoState,
+  getLudoColorsForCount,
+  moveLudoToken,
+  rollLudoDice,
+  type LudoState,
+} from '../shared/ludoEngine.ts';
+import {
+  createInitialPoolState,
+  executePoolShot,
+  type PoolState,
+} from '../shared/poolEngine.ts';
 import { DEFAULT_GAME_CONFIGS, FANTASY_PLAYER_POOL } from '../shared/catalog.ts';
 import type {
   AndarBaharCard,
@@ -14,6 +37,8 @@ import type {
   GameId,
   MultiplayerRoomState,
   NotificationItem,
+  PaymentRequest,
+  PaymentRequestType,
   PredictionRoundState,
   QuizQuestionPublic,
   RoomPlayer,
@@ -23,18 +48,9 @@ import type {
   SupportTicketCategory,
   SupportTicketPriority,
   SupportTicketStatus,
+  UpiPaymentSettings,
 } from '../shared/types.ts';
-import {
-  applyLudoMove,
-  createInitialLudoState,
-  getLegalLudoTokens,
-  LUDO_SAFE_INDICES,
-  ludoGlobalTile,
-  type LudoState,
-} from '../shared/ludoEngine.ts';
 import { QUIZ_BANK } from './quizBank.ts';
-
-export { applyLudoMove, createInitialLudoState, getLegalLudoTokens, LUDO_SAFE_INDICES, ludoGlobalTile, type LudoState };
 
 const RECEIPT_SECRET = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 
@@ -86,6 +102,18 @@ class MalamalServerEngine {
   gameConfigs: GameConfig[] = DEFAULT_GAME_CONFIGS.map((g) => ({ ...g }));
   announcements: NotificationItem[] = [];
   supportTickets: SupportTicket[] = [];
+  upiSettings: UpiPaymentSettings = {
+    id: 'upiConfig',
+    upiId: '',
+    upiName: 'DHOOM Desk',
+    minDeposit: 100,
+    minWithdrawal: 200,
+    depositNote: 'Pay to the official Admin UPI ID via GPay / PhonePe / Paytm and enter your 12-digit UTR number.',
+    enabled: true,
+    updatedBy: 'system',
+    updatedAt: new Date().toISOString(),
+  };
+  paymentRequests: PaymentRequest[] = [];
 
   // Timed prediction rounds & Andar Bahar pool round
   colourRound: PredictionRoundState;
@@ -269,7 +297,7 @@ class MalamalServerEngine {
       id: cleanId,
       userId: params.userId,
       displayName: (params.displayName || 'Player').trim().slice(0, 64) || 'Player',
-      userEmail: (params.userEmail || `${params.userId}@malamal365.app`).trim().slice(0, 254),
+      userEmail: (params.userEmail || `${params.userId}@dhoom.app`).trim().slice(0, 254),
       category,
       priority,
       subject,
@@ -346,11 +374,10 @@ class MalamalServerEngine {
   }
 
   private shouldAllowHigherBetWin(seq: number): boolean {
-    // 55% lowest-liability / 45% highest-bet-wins across a 20-round irregular cycle (9 of 20 = 45%).
+    // 80% maximum-bet loss (lowest-liability) / 20% highest-bet-wins across a 10-round cycle (2 of 10 = 20%).
     // Steps 1-3 remain lowest-liability so deterministic unit tests on fresh server instances stay green.
-    const higherWinSteps = new Set([4, 6, 9, 11, 13, 15, 17, 19, 20]);
-    const step = ((Math.max(1, seq) - 1) % 20) + 1;
-    return higherWinSteps.has(step);
+    const step = ((Math.max(1, seq) - 1) % 10) + 1;
+    return step === 4 || step === 9;
   }
 
   private computeCandidateOutcome(
@@ -579,7 +606,7 @@ class MalamalServerEngine {
   private createInitialCricketMatch(): CricketLiveMatchState {
     return {
       matchId: 'ind_vs_aus_t20',
-      series: 'MALAMAL T20 Champions Series',
+      series: 'DHOOM T20 Champions Series',
       teamA: 'IND-XI',
       teamB: 'AUS-XI',
       battingTeam: 'IND-XI',
@@ -749,6 +776,27 @@ class MalamalServerEngine {
   // --------------------------------------------------------------------------
   // MULTIPLAYER ROOMS, MATCHMAKING & RECONNECTION
   // --------------------------------------------------------------------------
+  private readonly noBotGames = new Set<GameId>(['chess', 'carrom', 'ludo', 'pool']);
+
+  private buildInitialRoomGameState(gameId: GameId, targetPlayers: number): Record<string, unknown> {
+    if (gameId === 'candy_crush') {
+      return createInitialCandyDuelState((min, max) => crypto.randomInt(min, max)) as unknown as Record<string, unknown>;
+    }
+    if (gameId === 'chess') {
+      return createInitialChessState() as unknown as Record<string, unknown>;
+    }
+    if (gameId === 'ludo') {
+      return createInitialLudoState(targetPlayers) as unknown as Record<string, unknown>;
+    }
+    if (gameId === 'carrom') {
+      return createInitialCarromState() as unknown as Record<string, unknown>;
+    }
+    if (gameId === 'pool') {
+      return createInitialPoolState() as unknown as Record<string, unknown>;
+    }
+    return { moves: [], turnCount: 0 };
+  }
+
   createRoom(
     gameId: GameId,
     hostUid: string,
@@ -759,22 +807,25 @@ class MalamalServerEngine {
     entryFeeOverride?: number
   ): MultiplayerRoomState {
     const config = this.gameConfigs.find((g) => g.id === gameId);
+    const forbidBots = this.noBotGames.has(gameId);
+    const effectiveMode: 'multiplayer' | 'practice' = forbidBots ? 'multiplayer' : mode;
     const configMax = config?.maxPlayers ?? 2;
     const targetPlayers =
-      mode === 'practice'
+      effectiveMode === 'practice'
         ? 2
         : Math.max(2, Math.min(configMax, Number.isFinite(maxPlayersOverride) ? Math.round(maxPlayersOverride!) : 2));
-    const baseFee =
+    const requestedFee =
       typeof entryFeeOverride === 'number' && Number.isFinite(entryFeeOverride)
         ? Math.max(0, Math.min(10000, Math.round(entryFeeOverride)))
         : config?.entryFee ?? 50;
-    const entryFee = mode === 'practice' ? 0 : baseFee;
+    const baseFee = forbidBots ? Math.max(10, requestedFee || config?.entryFee || 50) : requestedFee;
+    const entryFee = effectiveMode === 'practice' ? 0 : baseFee;
     const roomCode = crypto.randomBytes(3).toString('hex').toUpperCase();
 
     const players: RoomPlayer[] = [
       { uid: hostUid, displayName: hostName, seat: 0, connected: true, ready: true, score: 0 },
     ];
-    if (mode === 'practice') {
+    if (effectiveMode === 'practice') {
       players.push({
         uid: 'server_ai_bot',
         displayName: 'Arena Bot (Server AI)',
@@ -785,23 +836,18 @@ class MalamalServerEngine {
       });
     }
 
-    const initialGameState =
-      gameId === 'ludo'
-        ? (createInitialLudoState() as unknown as Record<string, unknown>)
-        : gameId === 'candy_crush'
-          ? (createInitialCandyDuelState((min, max) => crypto.randomInt(min, max)) as unknown as Record<string, unknown>)
-          : { moves: [], turnCount: 0 };
+    const initialGameState = this.buildInitialRoomGameState(gameId, targetPlayers);
 
     const room: MultiplayerRoomState = {
       roomCode,
       gameId,
-      mode,
+      mode: effectiveMode,
       isPrivate,
       hostUid,
       entryFee,
       potCoins: entryFee * targetPlayers,
       maxPlayers: targetPlayers,
-      status: mode === 'practice' ? 'active' : 'waiting',
+      status: effectiveMode === 'practice' ? 'active' : 'waiting',
       players,
       turnSeat: 0,
       winnerUid: null,
@@ -810,8 +856,8 @@ class MalamalServerEngine {
     };
 
     this.rooms.set(roomCode, room);
-    if (mode === 'multiplayer' && !isPrivate) {
-      this.matchmakingQueues.set(`${gameId}:${targetPlayers}`, roomCode);
+    if (effectiveMode === 'multiplayer' && !isPrivate) {
+      this.matchmakingQueues.set(`${gameId}:${targetPlayers}:${entryFee}`, roomCode);
     }
     return room;
   }
@@ -854,7 +900,7 @@ class MalamalServerEngine {
     if (room.players.length >= maxPlayers) {
       room.status = 'active';
       room.potCoins = room.entryFee * room.players.length;
-      const queueKey = `${room.gameId}:${maxPlayers}`;
+      const queueKey = `${room.gameId}:${maxPlayers}:${room.entryFee}`;
       if (this.matchmakingQueues.get(queueKey) === code) {
         this.matchmakingQueues.delete(queueKey);
       }
@@ -867,26 +913,78 @@ class MalamalServerEngine {
     const code = roomCode.trim().toUpperCase();
     const room = this.rooms.get(code);
     if (!room) return { error: 'Room not found.' };
-    if (room.hostUid !== uid) return { error: 'Only the room host can start the match early.' };
+    if (room.hostUid !== uid) return { error: 'Only the host can start the match early.' };
     if (room.status !== 'waiting') return { error: 'Match is already active or completed.' };
     if (room.players.length < 2) return { error: 'Wait for at least 2 players to join before starting.' };
+
+    const oldQueueKey = `${room.gameId}:${room.maxPlayers ?? 2}:${room.entryFee}`;
+    if (this.matchmakingQueues.get(oldQueueKey) === code) {
+      this.matchmakingQueues.delete(oldQueueKey);
+    }
 
     room.maxPlayers = room.players.length;
     room.status = 'active';
     room.potCoins = room.entryFee * room.players.length;
-    const queueKey = `${room.gameId}:${room.maxPlayers}`;
-    if (this.matchmakingQueues.get(queueKey) === code) {
-      this.matchmakingQueues.delete(queueKey);
+
+    if (room.gameId === 'ludo') {
+      const ludo = room.gameState as unknown as LudoState;
+      ludo.playerColors = getLudoColorsForCount(room.players.length);
+      ludo.lastEvent = `${ludo.playerColors[0].toUpperCase()} rolls first! Roll a 6 to release a token.`;
     }
+
     room.updatedAt = Date.now();
     return { room };
+  }
+
+  leaveWaitingRoom(
+    roomCode: string,
+    uid: string
+  ): { room?: MultiplayerRoomState; cancelled?: boolean; refunds?: SignedReceipt[] } {
+    const code = roomCode.trim().toUpperCase();
+    const room = this.rooms.get(code);
+    if (!room || room.status !== 'waiting') return {};
+    const playerIdx = room.players.findIndex((p) => p.uid === uid);
+    if (playerIdx === -1) return {};
+
+    const refunds: SignedReceipt[] = [];
+    const buildRefundReceipt = (targetUid: string) =>
+      signReceipt({
+        uid: targetUid,
+        action: 'room_refund',
+        gameId: room.gameId,
+        netCoins: room.entryFee,
+        rankPointsDelta: 0,
+        won: false,
+        summary: `Waiting room ${code} cancelled — ${room.entryFee} coins returned`,
+      });
+
+    if (room.hostUid === uid) {
+      for (const p of room.players) {
+        if (room.entryFee > 0) refunds.push(buildRefundReceipt(p.uid));
+      }
+      const queueKey = `${room.gameId}:${room.maxPlayers ?? 2}:${room.entryFee}`;
+      if (this.matchmakingQueues.get(queueKey) === code) {
+        this.matchmakingQueues.delete(queueKey);
+      }
+      this.rooms.delete(code);
+      return { cancelled: true, refunds };
+    }
+
+    room.players.splice(playerIdx, 1);
+    room.players.forEach((p, idx) => {
+      p.seat = idx;
+    });
+    if (room.entryFee > 0) refunds.push(buildRefundReceipt(uid));
+    room.updatedAt = Date.now();
+    return { room, cancelled: false, refunds };
   }
 
   findOrCreateMatchmaking(
     gameId: GameId,
     uid: string,
     displayName: string,
-    maxPlayersOverride?: number
+    maxPlayersOverride?: number,
+    entryFeeOverride?: number
   ): MultiplayerRoomState {
     const config = this.gameConfigs.find((g) => g.id === gameId);
     const configMax = config?.maxPlayers ?? 2;
@@ -894,7 +992,12 @@ class MalamalServerEngine {
       2,
       Math.min(configMax, Number.isFinite(maxPlayersOverride) ? Math.round(maxPlayersOverride!) : 2)
     );
-    const queueKey = `${gameId}:${targetPlayers}`;
+    const requestedFee =
+      typeof entryFeeOverride === 'number' && Number.isFinite(entryFeeOverride)
+        ? Math.max(0, Math.min(10000, Math.round(entryFeeOverride)))
+        : config?.entryFee ?? 50;
+    const effectiveFee = this.noBotGames.has(gameId) ? Math.max(10, requestedFee) : requestedFee;
+    const queueKey = `${gameId}:${targetPlayers}:${effectiveFee}`;
     const waitingCode = this.matchmakingQueues.get(queueKey);
     if (waitingCode) {
       const existing = this.rooms.get(waitingCode);
@@ -903,7 +1006,21 @@ class MalamalServerEngine {
         if (joined.room) return joined.room;
       }
     }
-    return this.createRoom(gameId, uid, displayName, 'multiplayer', false, targetPlayers);
+    return this.createRoom(gameId, uid, displayName, 'multiplayer', false, targetPlayers, effectiveFee);
+  }
+
+  listOpenRooms(gameId: GameId) {
+    return Array.from(this.rooms.values())
+      .filter((r) => r.gameId === gameId && r.status === 'waiting' && !r.isPrivate)
+      .map((r) => ({
+        roomCode: r.roomCode,
+        gameId: r.gameId,
+        hostName: r.players[0]?.displayName || 'Player',
+        entryFee: r.entryFee,
+        potCoins: r.potCoins,
+        playerCount: r.players.length,
+        maxPlayers: r.maxPlayers ?? 2,
+      }));
   }
 
   markDisconnected(uid: string) {
@@ -918,79 +1035,271 @@ class MalamalServerEngine {
   }
 
   // --------------------------------------------------------------------------
-  // LUDO ROOM ACTION HANDLER
+  // CHESS, LUDO, CARROM, AND 8 BALL POOL SERVER-AUTHORITATIVE HANDLERS
   // --------------------------------------------------------------------------
-  handleLudoAction(
+  private buildMultiplayerWinReceipt(room: MultiplayerRoomState, winnerUid: string, summary: string): SignedReceipt {
+    const winCoins = Math.max(room.entryFee, Math.round(room.potCoins * 0.9));
+    return signReceipt({
+      uid: winnerUid,
+      action: `${room.gameId}_win`,
+      gameId: room.gameId,
+      netCoins: winCoins,
+      rankPointsDelta: 35,
+      won: true,
+      summary,
+    });
+  }
+
+  handleChessMove(
     roomCode: string,
     uid: string,
-    action: 'roll' | 'move',
-    tokenIndex?: number
-  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; error?: string } {
-    const room = this.rooms.get(roomCode);
-    if (!room || room.gameId !== 'ludo') return { error: 'Ludo room not found.' };
-    if (room.status !== 'active') return { error: 'Match is not active yet.' };
-
+    from: [number, number],
+    to: [number, number],
+    promotion?: ChessPieceType
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; receipts?: SignedReceipt[]; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'chess') return { error: 'Chess room not found.' };
+    if (room.status !== 'active') return { error: 'Wait for your opponent to join first.' };
     const player = room.players.find((p) => p.uid === uid);
-    if (!player) return { error: 'You are not seated in this room.' };
-    if (player.seat !== room.turnSeat) {
-      this.logSecurity(uid, 'OUT_OF_TURN_LUDO', 'warning', `Attempted ${action} during seat ${room.turnSeat} turn.`);
-      return { error: 'Not your turn.' };
-    }
+    if (!player) return { error: 'You are not seated in this chess room.' };
 
-    const ludo = room.gameState as unknown as LudoState;
-    if (action === 'roll') {
-      if (!ludo.mustRoll) return { error: 'Select a token to move first.' };
-      const dice = crypto.randomInt(1, 7);
-      const consecutiveSixes = dice === 6 ? ludo.consecutiveSixes + 1 : 0;
-      if (consecutiveSixes >= 3) {
-        ludo.lastDice = null;
-        ludo.mustRoll = true;
-        ludo.consecutiveSixes = 0;
-        ludo.lastEvent = `${player.displayName} rolled three 6s in a row — turn skipped!`;
-        room.turnSeat = (room.turnSeat + 1) % room.players.length;
-        room.updatedAt = Date.now();
-        return { room };
-      }
+    const res = applyChessMove(room.gameState as unknown as ChessState, player.seat, from, to, promotion);
+    if (!res.ok || !res.state) return { error: res.error || 'Illegal chess move.' };
 
-      ludo.lastDice = dice;
-      ludo.consecutiveSixes = consecutiveSixes;
-      const legal = getLegalLudoTokens(ludo, player.seat, dice);
-      if (legal.length === 0) {
-        ludo.lastEvent = `${player.displayName} rolled ${dice} with no legal moves.`;
-        ludo.mustRoll = true;
-        room.turnSeat = (room.turnSeat + 1) % room.players.length;
-      } else {
-        ludo.mustRoll = false;
-        ludo.lastEvent = `${player.displayName} rolled ${dice}. Choose a highlighted token.`;
-      }
-      room.updatedAt = Date.now();
-      return { room };
-    }
-
-    if (typeof tokenIndex !== 'number') return { error: 'Missing tokenIndex.' };
-    const result = applyLudoMove(ludo, player.seat, tokenIndex, room.players.length);
-    if (result.error) return { error: result.error };
-
-    room.gameState = result.nextState as unknown as Record<string, unknown>;
-    room.turnSeat = result.nextTurnSeat;
+    room.gameState = res.state as unknown as Record<string, unknown>;
+    room.turnSeat = res.state.turn === 'w' ? 0 : 1;
     room.updatedAt = Date.now();
 
-    let receipt: SignedReceipt | undefined;
-    if (result.winnerSeat !== null) {
+    if (res.state.outcome === 'checkmate' && res.state.winnerSeat !== null) {
       room.status = 'completed';
-      room.winnerUid = room.players[result.winnerSeat].uid;
-      const winCoins = room.mode === 'practice' ? 80 : Math.round(room.potCoins * 0.9);
-      receipt = signReceipt({
-        uid: room.winnerUid,
-        action: 'ludo_win',
-        gameId: 'ludo',
-        netCoins: winCoins,
-        rankPointsDelta: 30,
-        won: true,
-        summary: `Won Royal Ludo room ${room.roomCode}`,
-      });
+      const winner = room.players[res.state.winnerSeat];
+      room.winnerUid = winner.uid;
+      winner.score = 1;
+      const receipt = this.buildMultiplayerWinReceipt(
+        room,
+        winner.uid,
+        `Checkmate win in Chess room ${room.roomCode}`
+      );
+      return { room, receipt };
     }
+
+    if (res.state.outcome === 'stalemate' || res.state.outcome === 'draw_insufficient') {
+      room.status = 'completed';
+      room.winnerUid = 'draw';
+      const receipts =
+        room.entryFee > 0
+          ? room.players.map((p) =>
+              signReceipt({
+                uid: p.uid,
+                action: 'room_refund',
+                gameId: 'chess',
+                netCoins: room.entryFee,
+                rankPointsDelta: 8,
+                won: false,
+                summary: `Chess Draw (${res.state!.outcome}) — ${room.entryFee} coins refunded`,
+              })
+            )
+          : undefined;
+      return { room, receipts };
+    }
+
+    return { room };
+  }
+
+  handleChessResign(
+    roomCode: string,
+    uid: string
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'chess') return { error: 'Chess room not found.' };
+    if (room.status !== 'active') return { error: 'Match is not active.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this chess room.' };
+
+    const winnerSeat = player.seat === 0 ? 1 : 0;
+    const winner = room.players[winnerSeat];
+    if (!winner) return { error: 'Opponent not found.' };
+
+    const chess = room.gameState as unknown as ChessState;
+    chess.outcome = 'resigned';
+    chess.winnerSeat = winnerSeat;
+    chess.resignedSeat = player.seat;
+    chess.lastEvent = `${player.displayName} resigned. ${winner.displayName} wins!`;
+
+    room.status = 'completed';
+    room.winnerUid = winner.uid;
+    winner.score = 1;
+    room.updatedAt = Date.now();
+    const receipt = this.buildMultiplayerWinReceipt(
+      room,
+      winner.uid,
+      `Chess win by resignation in room ${room.roomCode}`
+    );
     return { room, receipt };
+  }
+
+  handleLudoRoll(
+    roomCode: string,
+    uid: string
+  ): { room?: MultiplayerRoomState; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'ludo') return { error: 'Ludo room not found.' };
+    if (room.status !== 'active') return { error: 'Wait for players to join first.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this Ludo room.' };
+
+    const res = rollLudoDice(
+      room.gameState as unknown as LudoState,
+      player.seat,
+      room.players.length,
+      (min, max) => crypto.randomInt(min, max)
+    );
+    if (!res.ok || !res.state) return { error: res.error || 'Dice roll failed.' };
+
+    room.gameState = res.state as unknown as Record<string, unknown>;
+    room.turnSeat = res.state.turnSeat;
+    room.updatedAt = Date.now();
+    return { room };
+  }
+
+  handleLudoMove(
+    roomCode: string,
+    uid: string,
+    tokenIndex: number
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'ludo') return { error: 'Ludo room not found.' };
+    if (room.status !== 'active') return { error: 'Match is not active.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this Ludo room.' };
+
+    const res = moveLudoToken(room.gameState as unknown as LudoState, player.seat, tokenIndex);
+    if (!res.ok || !res.state) return { error: res.error || 'Invalid token move.' };
+
+    // Update each player's score = home tokens count
+    res.state.playerColors.forEach((col, idx) => {
+      if (room.players[idx]) {
+        room.players[idx].score = res.state!.tokens[col].filter((p) => p === 56).length;
+      }
+    });
+
+    room.gameState = res.state as unknown as Record<string, unknown>;
+    room.turnSeat = res.state.turnSeat;
+    room.updatedAt = Date.now();
+
+    if (res.state.phase === 'finished' && res.state.winnerSeat !== null) {
+      room.status = 'completed';
+      const winner = room.players[res.state.winnerSeat];
+      room.winnerUid = winner.uid;
+      const receipt = this.buildMultiplayerWinReceipt(
+        room,
+        winner.uid,
+        `Won Ludo Club (${room.players.length}P) in room ${room.roomCode}`
+      );
+      return { room, receipt };
+    }
+
+    return { room };
+  }
+
+  handleCarromShoot(
+    roomCode: string,
+    uid: string,
+    strikerX: number,
+    angle: number,
+    power: number
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'carrom') return { error: 'Carrom room not found.' };
+    if (room.status !== 'active') return { error: 'Wait for opponent to join first.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this Carrom room.' };
+
+    const shotId = `cs_${crypto.randomBytes(4).toString('hex')}`;
+    const res = executeCarromShot(
+      room.gameState as unknown as CarromState,
+      player.seat,
+      strikerX,
+      angle,
+      power,
+      shotId
+    );
+    if (!res.ok || !res.state) return { error: res.error || 'Carrom shot rejected.' };
+
+    if (room.players[0]) room.players[0].score = res.state.scores[0];
+    if (room.players[1]) room.players[1].score = res.state.scores[1];
+    room.gameState = res.state as unknown as Record<string, unknown>;
+    room.turnSeat = res.state.turnSeat;
+    room.updatedAt = Date.now();
+
+    if (res.state.winnerSeat !== null) {
+      room.status = 'completed';
+      const winner = room.players[res.state.winnerSeat];
+      room.winnerUid = winner.uid;
+      const receipt = this.buildMultiplayerWinReceipt(
+        room,
+        winner.uid,
+        `Won Carrom Board in room ${room.roomCode}`
+      );
+      return { room, receipt };
+    }
+
+    return { room };
+  }
+
+  handlePoolShoot(
+    roomCode: string,
+    uid: string,
+    angle: number,
+    power: number,
+    cuePos?: { x: number; y: number }
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'pool') return { error: '8 Ball Pool room not found.' };
+    if (room.status !== 'active') return { error: 'Wait for opponent to join first.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this Pool room.' };
+
+    const shotId = `ps_${crypto.randomBytes(4).toString('hex')}`;
+    const res = executePoolShot(
+      room.gameState as unknown as PoolState,
+      player.seat,
+      angle,
+      power,
+      shotId,
+      cuePos
+    );
+    if (!res.ok || !res.state) return { error: res.error || 'Pool shot rejected.' };
+
+    // Score = pocketed balls of assigned group
+    for (let s = 0; s < 2; s++) {
+      const grp = res.state.seatGroups[s];
+      if (room.players[s]) {
+        room.players[s].score = grp
+          ? res.state.balls.filter(
+              (b) => b.pocketed && (grp === 'solid' ? b.num >= 1 && b.num <= 7 : b.num >= 9 && b.num <= 15)
+            ).length
+          : 0;
+      }
+    }
+
+    room.gameState = res.state as unknown as Record<string, unknown>;
+    room.turnSeat = res.state.turnSeat;
+    room.updatedAt = Date.now();
+
+    if (res.state.winnerSeat !== null) {
+      room.status = 'completed';
+      const winner = room.players[res.state.winnerSeat];
+      room.winnerUid = winner.uid;
+      const receipt = this.buildMultiplayerWinReceipt(
+        room,
+        winner.uid,
+        `Won 8 Ball Pool in room ${room.roomCode}`
+      );
+      return { room, receipt };
+    }
+
+    return { room };
   }
 
   // --------------------------------------------------------------------------
@@ -1527,6 +1836,166 @@ class MalamalServerEngine {
       summary: `Neon Breaker: ${score} pts (${bricksCleared} bricks cleared)`,
     });
     return { ok: true, receipt };
+  }
+
+  // --------------------------------------------------------------------------
+  // UPI DEPOSIT & WITHDRAWAL MANAGEMENT
+  // --------------------------------------------------------------------------
+  updateUpiSettings(
+    patch: {
+      upiId?: string;
+      upiName?: string;
+      minDeposit?: number;
+      minWithdrawal?: number;
+      depositNote?: string;
+      enabled?: boolean;
+    },
+    actor: string
+  ): { ok: boolean; settings?: UpiPaymentSettings; error?: string } {
+    const cleanUpi = typeof patch.upiId === 'string' ? patch.upiId.trim().slice(0, 100) : this.upiSettings.upiId;
+    if (cleanUpi && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(cleanUpi)) {
+      return { ok: false, error: 'Enter a valid UPI ID (example: merchant@okicici or 9876543210@ybl).' };
+    }
+    const cleanName = typeof patch.upiName === 'string' ? patch.upiName.trim().slice(0, 80) : this.upiSettings.upiName;
+    const minDep =
+      typeof patch.minDeposit === 'number' && Number.isFinite(patch.minDeposit)
+        ? Math.max(10, Math.min(100000, Math.round(patch.minDeposit)))
+        : this.upiSettings.minDeposit;
+    const minWd =
+      typeof patch.minWithdrawal === 'number' && Number.isFinite(patch.minWithdrawal)
+        ? Math.max(10, Math.min(100000, Math.round(patch.minWithdrawal)))
+        : this.upiSettings.minWithdrawal;
+    const cleanNote =
+      typeof patch.depositNote === 'string'
+        ? patch.depositNote.trim().slice(0, 300)
+        : this.upiSettings.depositNote;
+    const enabled = typeof patch.enabled === 'boolean' ? patch.enabled : this.upiSettings.enabled;
+
+    this.upiSettings = {
+      id: 'upiConfig',
+      upiId: cleanUpi,
+      upiName: cleanName || 'DHOOM Desk',
+      minDeposit: minDep,
+      minWithdrawal: minWd,
+      depositNote: cleanNote,
+      enabled,
+      updatedBy: actor.slice(0, 128),
+      updatedAt: new Date().toISOString(),
+    };
+    this.logSecurity(
+      actor,
+      'ADMIN_UPI_SETTINGS_UPDATED',
+      'info',
+      `UPI=${cleanUpi || '(cleared)'}, minDeposit=${minDep}, minWithdrawal=${minWd}, enabled=${enabled}`
+    );
+    this.emit({ type: 'wallet:upi_settings', payload: this.upiSettings });
+    return { ok: true, settings: this.upiSettings };
+  }
+
+  createPaymentRequest(params: {
+    id?: string;
+    userId: string;
+    userDisplayName: string;
+    userEmail: string;
+    type: PaymentRequestType;
+    amount: number;
+    upiId: string;
+    utrNumber?: string;
+    note?: string;
+  }): { ok: boolean; request?: PaymentRequest; error?: string } {
+    if (params.type !== 'deposit' && params.type !== 'withdrawal') {
+      return { ok: false, error: 'Invalid payment request type.' };
+    }
+    const amount = Math.round(Number(params.amount));
+    if (!Number.isFinite(amount) || amount < 10 || amount > 1000000) {
+      return { ok: false, error: 'Amount must be between 10 and 1,000,000.' };
+    }
+    const upiId = String(params.upiId || '').trim().slice(0, 100);
+    if (!/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(upiId)) {
+      return { ok: false, error: 'Invalid UPI ID format (e.g. name@okaxis).' };
+    }
+    const utrNumber = String(params.utrNumber || '').trim().replace(/\s+/g, '').slice(0, 64);
+    if (params.type === 'deposit') {
+      if (utrNumber.length < 6 || !/^[a-zA-Z0-9-]+$/.test(utrNumber)) {
+        return { ok: false, error: 'Enter a valid 6+ character UPI UTR / transaction reference number.' };
+      }
+    } else if (utrNumber && !/^[a-zA-Z0-9-]+$/.test(utrNumber)) {
+      return { ok: false, error: 'Invalid UTR reference characters.' };
+    }
+
+    const cleanId =
+      params.id && /^[a-zA-Z0-9_-]{4,128}$/.test(params.id)
+        ? params.id
+        : `pay_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+
+    const existing = this.paymentRequests.find((r) => r.id === cleanId);
+    if (existing) {
+      return { ok: true, request: existing };
+    }
+
+    const nowIso = new Date().toISOString();
+    const request: PaymentRequest = {
+      id: cleanId,
+      userId: params.userId,
+      userDisplayName: (params.userDisplayName || 'Player').trim().slice(0, 64) || 'Player',
+      userEmail: (params.userEmail || `${params.userId}@dhoom.app`).trim().slice(0, 254),
+      type: params.type,
+      amount,
+      upiId,
+      utrNumber,
+      note: String(params.note || '').trim().slice(0, 240),
+      status: 'pending',
+      adminNote: '',
+      processedBy: '',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    this.paymentRequests.unshift(request);
+    if (this.paymentRequests.length > 300) {
+      this.paymentRequests.pop();
+    }
+    this.logSecurity(
+      params.userId,
+      params.type === 'deposit' ? 'DEPOSIT_REQUEST_SUBMITTED' : 'WITHDRAWAL_REQUEST_SUBMITTED',
+      'info',
+      `${params.type} ${amount} via ${upiId}${utrNumber ? ` (UTR ${utrNumber})` : ''}`
+    );
+    return { ok: true, request };
+  }
+
+  processPaymentRequest(params: {
+    requestId: string;
+    action: 'approve' | 'reject';
+    utrNumber?: string;
+    adminNote?: string;
+    processedBy: string;
+  }): { ok: boolean; request?: PaymentRequest; error?: string } {
+    const req = this.paymentRequests.find((r) => r.id === params.requestId);
+    if (!req) {
+      return { ok: false, error: 'Payment request not found on server.' };
+    }
+    if (req.status !== 'pending') {
+      return { ok: false, error: `Request is already ${req.status}.` };
+    }
+    const cleanUtr = typeof params.utrNumber === 'string' ? params.utrNumber.trim().replace(/\s+/g, '').slice(0, 64) : '';
+    if (cleanUtr && !/^[a-zA-Z0-9-]+$/.test(cleanUtr)) {
+      return { ok: false, error: 'Invalid UTR format.' };
+    }
+
+    req.status = params.action === 'approve' ? 'approved' : 'rejected';
+    if (cleanUtr) req.utrNumber = cleanUtr;
+    req.adminNote = String(params.adminNote || '').trim().slice(0, 300);
+    req.processedBy = params.processedBy.trim().slice(0, 128);
+    req.updatedAt = new Date().toISOString();
+
+    this.logSecurity(
+      params.processedBy,
+      req.type === 'deposit' ? 'ADMIN_DEPOSIT_PROCESSED' : 'ADMIN_WITHDRAWAL_PROCESSED',
+      'info',
+      `${req.type} ${req.id} (${req.amount}) -> ${req.status}`
+    );
+    return { ok: true, request: req };
   }
 }
 
