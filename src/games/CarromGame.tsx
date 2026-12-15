@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Crosshair, RotateCw, Users } from 'lucide-react';
+import { Crown, Crosshair, RefreshCw, RotateCw, Users } from 'lucide-react';
+import { GamePlayModeBar, type PlayMode } from '../components/GamePlayModeBar.tsx';
 import { MultiplayerRoomBar } from '../components/MultiplayerRoomBar.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 import { soundFx } from '../lib/sound.ts';
@@ -14,32 +15,51 @@ import {
   CARROM_WALL,
   createCarromSimBodies,
   createInitialCarromState,
+  executeCarromShot,
   getCarromBaselineY,
   isCarromStrikerValid,
   stepCarromBodies,
   type CarromPuck,
   type CarromState,
 } from '../shared/carromEngine.ts';
+import { pickCarromBotShot } from '../shared/gameBots.ts';
 
 export function CarromGame({ entryFee }: { entryFee: number }) {
-  const { user, activeRoom, sendWs, showToast } = usePlatform();
+  const { user, activeRoom, pendingInviteRoomCode, sendWs, showToast } = usePlatform();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const isCarromRoom = Boolean(activeRoom && activeRoom.gameId === 'carrom');
   const room = isCarromRoom ? activeRoom! : null;
 
+  const [mode, setMode] = useState<PlayMode>(() =>
+    isCarromRoom || pendingInviteRoomCode ? 'online' : 'bot'
+  );
+  const [localCarrom, setLocalCarrom] = useState<CarromState>(() => createInitialCarromState());
+
+  useEffect(() => {
+    if (isCarromRoom || pendingInviteRoomCode) {
+      setMode('online');
+    }
+  }, [isCarromRoom, pendingInviteRoomCode]);
+
   const carrom: CarromState = useMemo(() => {
-    if (room?.gameState && Array.isArray((room.gameState as Partial<CarromState>).pucks)) {
+    if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as Partial<CarromState>).pucks)) {
       return room.gameState as unknown as CarromState;
     }
-    return createInitialCarromState();
-  }, [room]);
+    return localCarrom;
+  }, [mode, room, localCarrom]);
 
   const myPlayer = room?.players.find((p) => p.uid === user?.uid);
   const mySeat = myPlayer?.seat ?? 0;
-  const flipped = Boolean(room && mySeat === 1);
-  const isActive = room?.status === 'active';
-  const isMyTurn = isActive && mySeat === carrom.turnSeat && carrom.winnerSeat === null;
+  const controlSeat = mode === 'online' ? mySeat : mode === 'bot' ? 0 : carrom.turnSeat;
+  const flipped = mode === 'online' && Boolean(room && mySeat === 1);
+  const isActive = mode === 'online' ? room?.status === 'active' : carrom.winnerSeat === null;
+  const isMyTurn =
+    mode === 'online'
+      ? Boolean(room?.status === 'active' && mySeat === carrom.turnSeat && carrom.winnerSeat === null)
+      : mode === 'bot'
+        ? carrom.turnSeat === 0 && carrom.winnerSeat === null
+        : carrom.winnerSeat === null;
 
   const [strikerX, setStrikerX] = useState(300);
   const [aimDrag, setAimDrag] = useState<{ angle: number; power: number } | null>(null);
@@ -49,7 +69,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
   const animStrikerRef = useRef<{ x: number; y: number; visible: boolean } | null>(null);
   const lastPlayedShotIdRef = useRef<string | null>(null);
 
-  // Trigger smooth 60fps replay when server sends a new shot
+  // Trigger smooth 60fps replay when a new shot arrives (online or local)
   useEffect(() => {
     const shot = carrom.lastShot;
     if (!shot || shot.id === lastPlayedShotIdRef.current) return;
@@ -92,9 +112,31 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
     return () => cancelAnimationFrame(raf);
   }, [carrom.lastShot]);
 
+  // Bot automated striker shot after previous animation settles
+  useEffect(() => {
+    if (mode !== 'bot' || localCarrom.winnerSeat !== null || localCarrom.turnSeat !== 1 || animatingShotId) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      const shot = pickCarromBotShot(localCarrom, 1);
+      const res = executeCarromShot(
+        localCarrom,
+        1,
+        shot.strikerX,
+        shot.angle,
+        shot.power,
+        `cbot_${Date.now()}_${localCarrom.shotCount + 1}`
+      );
+      if (res.ok && res.state) {
+        setLocalCarrom(res.state);
+      }
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [mode, localCarrom, animatingShotId]);
+
   const activeSeat = carrom.turnSeat;
   const activeBaselineY = getCarromBaselineY(activeSeat);
-  const validPlacement = isCarromStrikerValid(carrom.pucks, mySeat, strikerX);
+  const validPlacement = isCarromStrikerValid(carrom.pucks, controlSeat, strikerX);
 
   // Canvas rendering loop
   useEffect(() => {
@@ -159,7 +201,6 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
       }
       ctx.restore();
 
-      // Baselines (Top & Bottom + Left/Right decorative lines)
       const drawBaseline = (y: number, highlight: boolean) => {
         ctx.strokeStyle = highlight ? '#059669' : 'rgba(120, 53, 15, 0.55)';
         ctx.lineWidth = highlight ? 2.4 : 1.6;
@@ -181,7 +222,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
       drawBaseline(486, activeSeat === 0 && !animatingShotId);
       drawBaseline(114, activeSeat === 1 && !animatingShotId);
 
-      // Foul diagonal arrows toward corner pockets
+      // Foul diagonal arrows
       ctx.strokeStyle = 'rgba(120, 53, 15, 0.45)';
       ctx.lineWidth = 1.6;
       for (const [sx, sy, ex, ey] of [
@@ -207,7 +248,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
         ctx.stroke();
       }
 
-      // Draw Carrom Pucks
+      // Draw Pucks
       const pucksToDraw = animPucksRef.current || carrom.pucks;
       for (const p of pucksToDraw) {
         if (p.pocketed) continue;
@@ -227,7 +268,6 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Inner ring detail
         ctx.beginPath();
         ctx.arc(p.x, p.y, CARROM_COIN_R * 0.56, 0, Math.PI * 2);
         ctx.strokeStyle = p.color === 'white' ? 'rgba(180,83,9,0.45)' : 'rgba(255,255,255,0.28)';
@@ -243,7 +283,6 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
 
       if (showStriker) {
         if (aimDrag && isMyTurn && !animatingShotId) {
-          // Dotted forward aim path
           ctx.save();
           ctx.setLineDash([7, 7]);
           ctx.strokeStyle = '#059669';
@@ -254,7 +293,6 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
           ctx.stroke();
           ctx.restore();
 
-          // Power pull ring
           ctx.beginPath();
           ctx.arc(sx, sy, CARROM_STRIKER_R + aimDrag.power * 52, 0, Math.PI * 2);
           ctx.strokeStyle = aimDrag.power > 0.7 ? '#f59e0b' : '#10b981';
@@ -297,9 +335,53 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
     return { x, y };
   };
 
+  const restartLocalCarrom = () => {
+    lastPlayedShotIdRef.current = null;
+    animPucksRef.current = null;
+    animStrikerRef.current = null;
+    setAnimatingShotId(null);
+    setAimDrag(null);
+    setStrikerX(300);
+    setLocalCarrom(createInitialCarromState());
+    soundFx.playClick();
+  };
+
+  const handleModeChange = (next: PlayMode) => {
+    setMode(next);
+    if (next !== 'online') {
+      restartLocalCarrom();
+    }
+  };
+
+  const dispatchShot = (angle: number, power: number) => {
+    if (mode === 'online') {
+      if (!room) return;
+      sendWs('carrom:shoot', {
+        roomCode: room.roomCode,
+        strikerX,
+        angle,
+        power,
+      });
+    } else {
+      const res = executeCarromShot(
+        localCarrom,
+        controlSeat,
+        strikerX,
+        angle,
+        power,
+        `clocal_${Date.now()}_${localCarrom.shotCount + 1}`
+      );
+      if (res.ok && res.state) {
+        setLocalCarrom(res.state);
+      } else if (res.error) {
+        showToast(res.error, 'error');
+      }
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!room) {
-      showToast('Create or join a coin room code to play Carrom.', 'info');
+    if (mode === 'online' && !room) {
+      showToast('Create or join a Room Code to play online Carrom.', 'info');
       return;
     }
     if (!isMyTurn || animatingShotId) return;
@@ -310,11 +392,11 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
     e.currentTarget.setPointerCapture(e.pointerId);
     const pt = toCanonicalPoint(e.clientX, e.clientY);
     const dx = pt.x - strikerX;
-    const dy = pt.y - getCarromBaselineY(mySeat);
+    const dy = pt.y - getCarromBaselineY(controlSeat);
     const dist = Math.hypot(dx, dy);
     if (dist <= 95) {
       setAimDrag({
-        angle: mySeat === 0 ? -Math.PI / 2 : Math.PI / 2,
+        angle: controlSeat === 0 ? -Math.PI / 2 : Math.PI / 2,
         power: 0.35,
       });
     }
@@ -323,8 +405,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!aimDrag || !isMyTurn || animatingShotId) return;
     const pt = toCanonicalPoint(e.clientX, e.clientY);
-    const sy = getCarromBaselineY(mySeat);
-    // Slingshot: pulling back aims forward (opposite of drag vector)
+    const sy = getCarromBaselineY(controlSeat);
     const pullDx = strikerX - pt.x;
     const pullDy = sy - pt.y;
     const dist = Math.hypot(pullDx, pullDy);
@@ -335,7 +416,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!aimDrag || !room || !isMyTurn || animatingShotId) {
+    if (!aimDrag || !isMyTurn || animatingShotId) {
       setAimDrag(null);
       return;
     }
@@ -344,35 +425,41 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
     }
     const shot = aimDrag;
     setAimDrag(null);
-    sendWs('carrom:shoot', {
-      roomCode: room.roomCode,
-      strikerX,
-      angle: shot.angle,
-      power: shot.power,
-    });
+    dispatchShot(shot.angle, shot.power);
   };
 
   const whiteLeft = carrom.pucks.filter((p) => p.color === 'white' && !p.pocketed).length;
   const blackLeft = carrom.pucks.filter((p) => p.color === 'black' && !p.pocketed).length;
 
+  const seatLabels: [string, string] =
+    mode === 'online'
+      ? [
+          `${room?.players[0]?.displayName || 'Seat 1'}${room?.players[0]?.uid === user?.uid ? ' (You)' : ''}`,
+          `${room?.players[1]?.displayName || 'Seat 2'}${room?.players[1]?.uid === user?.uid ? ' (You)' : ''}`,
+        ]
+      : mode === 'bot'
+        ? [`${user?.displayName || 'You'}`, 'Carrom Bot (AI)']
+        : ['Player 1 (Bottom)', 'Player 2 (Top)'];
+
   return (
     <div>
-      <MultiplayerRoomBar
-        gameId="carrom"
-        entryFee={entryFee}
-        playerCount={2}
-        stakeOptions={[25, 50, 100, 250, 500]}
-        allowPractice={false}
-        requireCoins={true}
+      <GamePlayModeBar
+        mode={mode}
+        onModeChange={handleModeChange}
+        onRestartLocal={restartLocalCarrom}
+        onlineLabel="2P Online (Room Code)"
+        offlineLabel="2P Offline Pass & Play"
       />
 
-      {!room && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/60 bg-[#091c13] px-4 py-3 text-xs text-slate-300">
-          <span>
-            <strong className="text-emerald-300">Real Player vs Player Carrom:</strong> Slide striker on your baseline, drag back from striker to aim &amp; release to shoot. No bots!
-          </span>
-          <span className="font-mono text-amber-300">90% Pot Winner</span>
-        </div>
+      {mode === 'online' && (
+        <MultiplayerRoomBar
+          gameId="carrom"
+          entryFee={entryFee}
+          playerCount={2}
+          stakeOptions={[0, 25, 50, 100, 250, 500]}
+          allowPractice={false}
+          requireCoins={false}
+        />
       )}
 
       <div className="flex flex-col items-start gap-6 lg:flex-row">
@@ -393,7 +480,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
             <div className="flex items-center justify-between text-xs">
               <span className="inline-flex items-center gap-1.5 font-medium text-emerald-300">
                 <Crosshair className="h-3.5 w-3.5" />
-                Position Striker on Baseline
+                Position Striker on {controlSeat === 0 ? 'Bottom' : 'Top'} Baseline
               </span>
               <span className={`font-mono text-[11px] ${validPlacement ? 'text-emerald-400' : 'text-rose-400'}`}>
                 {validPlacement ? 'Clear Spot' : 'Blocked by Coin'}
@@ -421,7 +508,13 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-emerald-400" />
                 <span className="font-display text-sm font-bold text-white">
-                  {room ? `Room ${room.roomCode}` : 'Carrom Table'}
+                  {mode === 'online'
+                    ? room
+                      ? `Room ${room.roomCode}`
+                      : 'Online Carrom'
+                    : mode === 'bot'
+                      ? 'Carrom vs Bot (Free)'
+                      : '2P Offline Carrom (Free)'}
                 </span>
               </div>
               <span
@@ -437,17 +530,20 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
                   ? 'MATCH FINISHED'
                   : animatingShotId
                     ? 'STRIKER IN MOTION'
-                    : isMyTurn
-                      ? 'YOUR SHOT'
-                      : room?.status === 'waiting'
-                        ? 'WAITING FOR OPPONENT'
-                        : 'OPPONENT TURN'}
+                    : mode === 'offline'
+                      ? `${carrom.turnSeat === 0 ? 'PLAYER 1' : 'PLAYER 2'} SHOT`
+                      : isMyTurn
+                        ? 'YOUR SHOT'
+                        : mode === 'online' && room?.status === 'waiting'
+                          ? 'WAITING FOR OPPONENT'
+                          : mode === 'bot'
+                            ? 'BOT AIMING'
+                            : 'OPPONENT TURN'}
               </span>
             </div>
 
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {[0, 1].map((seatIdx) => {
-                const p = room?.players[seatIdx];
                 const isTurn = isActive && carrom.turnSeat === seatIdx && carrom.winnerSeat === null;
                 const coinLabel = seatIdx === 0 ? 'White Coins' : 'Black Coins';
                 const remaining = seatIdx === 0 ? whiteLeft : blackLeft;
@@ -459,10 +555,7 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
                     }`}
                   >
                     <div className="flex items-center justify-between">
-                      <span className="font-semibold text-white">
-                        {p ? p.displayName : `Seat ${seatIdx + 1}`}
-                        {p?.uid === user?.uid ? ' (You)' : ''}
-                      </span>
+                      <span className="font-semibold text-white">{seatLabels[seatIdx]}</span>
                       {carrom.winnerSeat === seatIdx && <Crown className="h-4 w-4 text-amber-300" />}
                     </div>
                     <p className="mt-1 text-slate-400">{coinLabel} · {9 - remaining}/9 pocketed</p>
@@ -481,21 +574,25 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
 
             {isMyTurn && validPlacement && !animatingShotId && (
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-emerald-900/60 pt-3 text-xs text-slate-300">
-                <span>Drag back from the green Striker to aim &amp; shoot, or quick-shoot straight ahead:</span>
+                <span>Drag back from the green Striker to aim &amp; shoot, or quick-shoot ahead:</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (!room) return;
-                    sendWs('carrom:shoot', {
-                      roomCode: room.roomCode,
-                      strikerX,
-                      angle: mySeat === 0 ? -Math.PI / 2 : Math.PI / 2,
-                      power: 0.85,
-                    });
-                  }}
+                  onClick={() => dispatchShot(controlSeat === 0 ? -Math.PI / 2 : Math.PI / 2, 0.85)}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400"
                 >
                   <RotateCw className="h-3.5 w-3.5" /> Quick Straight Shot
+                </button>
+              </div>
+            )}
+
+            {mode !== 'online' && carrom.winnerSeat !== null && (
+              <div className="mt-3 border-t border-emerald-900/60 pt-3">
+                <button
+                  type="button"
+                  onClick={restartLocalCarrom}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Play Again
                 </button>
               </div>
             )}

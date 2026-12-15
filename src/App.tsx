@@ -53,18 +53,44 @@ function PlatformShell() {
 
   useEffect(() => {
     if (inviteHandled || gameConfigs.length === 0) return;
-    try {
-      const params = new URLSearchParams(window.location.search);
-      const requestedGame = params.get('game') as GameId | null;
-      if (requestedGame && gameConfigs.some((g) => g.id === requestedGame && g.enabled)) {
-        setSection('games');
-        setActiveGameId(requestedGame);
+    let cancelled = false;
+
+    const resolveInvite = async () => {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        const requestedGame = params.get('game') as GameId | null;
+        const requestedRoom = (params.get('room') || '').trim().toUpperCase();
+
+        if (requestedGame && gameConfigs.some((g) => g.id === requestedGame && g.enabled)) {
+          if (!cancelled) {
+            setSection('games');
+            setActiveGameId(requestedGame);
+            setInviteHandled(true);
+          }
+          return;
+        }
+
+        if (requestedRoom && /^[A-Z0-9_-]{4,16}$/.test(requestedRoom)) {
+          const resp = await fetch(`/api/rooms/${encodeURIComponent(requestedRoom)}`, { cache: 'no-store' });
+          if (resp.ok) {
+            const info = (await resp.json()) as { gameId?: GameId };
+            if (!cancelled && info.gameId && gameConfigs.some((g) => g.id === info.gameId && g.enabled)) {
+              setSection('games');
+              setActiveGameId(info.gameId);
+            }
+          }
+        }
+      } catch {
+        // Ignore malformed URL query or transient fetch failure
+      } finally {
+        if (!cancelled) setInviteHandled(true);
       }
-    } catch {
-      // Ignore malformed URL query
-    } finally {
-      setInviteHandled(true);
-    }
+    };
+
+    void resolveInvite();
+    return () => {
+      cancelled = true;
+    };
   }, [gameConfigs, inviteHandled]);
 
   const activeGame = useMemo(
@@ -141,7 +167,7 @@ function PlatformShell() {
               { id: 'games' as const, label: 'Game Lobby' },
               { id: 'tournaments' as const, label: 'Tournaments' },
               { id: 'wallet' as const, label: 'Wallet' },
-              { id: 'standings' as const, label: 'Standings' },
+              ...(isAdmin ? [{ id: 'standings' as const, label: 'Standings' }] : []),
               { id: 'support' as const, label: 'Support' },
               { id: 'admin' as const, label: 'Admin' },
             ].map((item) => (
@@ -224,7 +250,7 @@ function PlatformShell() {
           { id: 'games' as const, label: 'Lobby' },
           { id: 'tournaments' as const, label: 'Cups' },
           { id: 'wallet' as const, label: 'Wallet' },
-          { id: 'standings' as const, label: 'Ranks' },
+          ...(isAdmin ? [{ id: 'standings' as const, label: 'Ranks' }] : []),
           { id: 'support' as const, label: 'Help' },
           { id: 'admin' as const, label: 'Admin' },
         ]).map((item) => (
@@ -329,7 +355,7 @@ function PlatformShell() {
 
         {section === 'tournaments' && <TournamentsView />}
         {section === 'wallet' && <WalletView />}
-        {section === 'standings' && <LeaderboardView />}
+        {section === 'standings' && (isAdmin ? <LeaderboardView /> : <GameLobbyView onLaunchGame={launchGame} />)}
         {section === 'support' && <SupportView />}
         {section === 'admin' && <AdminDashboard />}
         {section === 'docs' && <DeliverablesView />}
@@ -362,11 +388,13 @@ function PlatformShell() {
                   Championship Tournaments
                 </button>
               </li>
-              <li>
-                <button type="button" onClick={() => navigateTo('standings')} className="hover:text-white">
-                  Global Player Standings
-                </button>
-              </li>
+              {isAdmin && (
+                <li>
+                  <button type="button" onClick={() => navigateTo('standings')} className="hover:text-white">
+                    Global Player Standings
+                  </button>
+                </li>
+              )}
               <li>
                 <button type="button" onClick={() => navigateTo('wallet')} className="hover:text-white">
                   Virtual Coin Wallet

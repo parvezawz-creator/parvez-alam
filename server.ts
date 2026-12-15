@@ -24,9 +24,10 @@ import {
   saveUploadedApk,
 } from './src/server/apkStorage.ts';
 import { gameEngine, signReceipt } from './src/server/gameEngine.ts';
+import { realCricketService } from './src/server/realCricketService.ts';
 import { buildDirectoryZipBuffer } from './src/server/zipBuilder.ts';
 import { FANTASY_PLAYER_POOL } from './src/shared/catalog.ts';
-import type { GameId } from './src/shared/types.ts';
+import type { FantasyH2HState, GameId } from './src/shared/types.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -37,11 +38,231 @@ interface ClientSocketMeta {
   uid: string | null;
   displayName: string;
   roomCode: string | null;
+  isAlive: boolean;
 }
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', true);
   app.use(express.json({ limit: '256kb' }));
+
+  const clients = new Set<ClientSocketMeta>();
+
+  const broadcastToRoom = (roomCode: string, payload: unknown) => {
+    const msg = JSON.stringify(payload);
+    for (const c of clients) {
+      if (c.roomCode === roomCode && c.ws.readyState === WebSocket.OPEN) {
+        c.ws.send(msg);
+      }
+    }
+  };
+
+  const bindUidToRoom = (uid: string, roomCode: string | null) => {
+    for (const c of clients) {
+      if (c.uid === uid) {
+        c.roomCode = roomCode;
+      }
+    }
+  };
+
+  const executeRoomAction = async (
+    type: string,
+    roomCodeRaw: string,
+    uid: string,
+    payload: Record<string, unknown>
+  ): Promise<{ room?: unknown; receipt?: unknown; receipts?: unknown[]; error?: string }> => {
+    const roomCode = roomCodeRaw.trim().toUpperCase();
+    if (!roomCode) return { error: 'Room code is required.' };
+
+    if (type === 'chess:move') {
+      const from = payload.from as [number, number];
+      const to = payload.to as [number, number];
+      const promotion = typeof payload.promotion === 'string' ? payload.promotion : undefined;
+      if (!Array.isArray(from) || !Array.isArray(to) || from.length !== 2 || to.length !== 2) {
+        return { error: 'Invalid chess coordinates.' };
+      }
+      const res = gameEngine.handleChessMove(
+        roomCode,
+        uid,
+        [Number(from[0]), Number(from[1])],
+        [Number(to[0]), Number(to[1])],
+        promotion as 'q' | 'r' | 'b' | 'n' | undefined
+      );
+      if (res.error || !res.room) return { error: res.error || 'Chess move rejected.' };
+      broadcastToRoom(res.room.roomCode, {
+        type: 'room:state',
+        payload: res.room,
+        receipt: res.receipt,
+        receipts: res.receipts,
+      });
+      return res;
+    }
+
+    if (type === 'chess:resign') {
+      const res = gameEngine.handleChessResign(roomCode, uid);
+      if (res.error || !res.room) return { error: res.error || 'Cannot resign.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room, receipt: res.receipt });
+      return res;
+    }
+
+    if (type === 'ludo:roll') {
+      const res = gameEngine.handleLudoRoll(roomCode, uid);
+      if (res.error || !res.room) return { error: res.error || 'Cannot roll dice.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room });
+      return res;
+    }
+
+    if (type === 'ludo:move') {
+      const tokenIndex = Number(payload.tokenIndex);
+      const res = gameEngine.handleLudoMove(roomCode, uid, tokenIndex);
+      if (res.error || !res.room) return { error: res.error || 'Ludo move rejected.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room, receipt: res.receipt });
+      return res;
+    }
+
+    if (type === 'carrom:shoot') {
+      const res = gameEngine.handleCarromShoot(
+        roomCode,
+        uid,
+        Number(payload.strikerX),
+        Number(payload.angle),
+        Number(payload.power)
+      );
+      if (res.error || !res.room) return { error: res.error || 'Carrom shot rejected.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room, receipt: res.receipt });
+      return res;
+    }
+
+    if (type === 'pool:shoot') {
+      const cuePosRaw = payload.cuePos as { x?: unknown; y?: unknown } | undefined;
+      const cuePos =
+        cuePosRaw && typeof cuePosRaw.x === 'number' && typeof cuePosRaw.y === 'number'
+          ? { x: cuePosRaw.x, y: cuePosRaw.y }
+          : undefined;
+      const res = gameEngine.handlePoolShoot(roomCode, uid, Number(payload.angle), Number(payload.power), cuePos);
+      if (res.error || !res.room) return { error: res.error || 'Pool shot rejected.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room, receipt: res.receipt });
+      return res;
+    }
+
+    if (type === 'candy:action') {
+      const res = gameEngine.handleCandyAction(
+        roomCode,
+        uid,
+        Number(payload.r1),
+        Number(payload.c1),
+        Number(payload.r2),
+        Number(payload.c2)
+      );
+      if (res.error || !res.room) return { error: res.error || 'Candy swap rejected.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room, receipt: res.receipt });
+      return res;
+    }
+
+    if (type === 'fantasy:select_match') {
+      const leagueId = String(payload.leagueId || '');
+      const eventId = String(payload.eventId || '');
+      const match = await realCricketService.getMatchDetail(leagueId, eventId, false);
+      const res = gameEngine.setFantasyRoomMatch(roomCode, uid, match);
+      if (res.error || !res.room) return { error: res.error || 'Cannot set match.' };
+      broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room });
+      return res;
+    }
+
+    if (type === 'fantasy:lock_squad') {
+      const leagueId = String(payload.leagueId || '');
+      const eventId = String(payload.eventId || '');
+      const playerIds = Array.isArray(payload.playerIds) ? payload.playerIds.map(String) : [];
+      const captainId = String(payload.captainId || '');
+      const viceCaptainId = String(payload.viceCaptainId || '');
+      const match = await realCricketService.getMatchDetail(leagueId, eventId, true);
+      const res = gameEngine.lockFantasyRoomSquad(roomCode, uid, match, playerIds, captainId, viceCaptainId);
+      if (res.error || !res.room) return { error: res.error || 'Squad lock rejected.' };
+      broadcastToRoom(res.room.roomCode, {
+        type: 'room:state',
+        payload: res.room,
+        receipt: res.receipt,
+        receipts: res.receipts,
+      });
+      return res;
+    }
+
+    if (type === 'fantasy:refresh_live') {
+      const room = gameEngine.rooms.get(roomCode);
+      if (!room || room.gameId !== 'fantasy_cricket') return { error: 'Fantasy H2H room not found.' };
+      const st = room.gameState as unknown as FantasyH2HState;
+      const match = await realCricketService.getMatchDetail(st.leagueId, st.eventId, true);
+      const res = gameEngine.refreshFantasyRoomScores(room.roomCode, match);
+      if (res.room) {
+        broadcastToRoom(res.room.roomCode, {
+          type: 'room:state',
+          payload: res.room,
+          receipt: res.receipt,
+          receipts: res.receipts,
+        });
+      }
+      return res;
+    }
+
+    if (type === 'fantasy:settle_live') {
+      const room = gameEngine.rooms.get(roomCode);
+      if (!room || room.gameId !== 'fantasy_cricket') return { error: 'Fantasy H2H room not found.' };
+      const st = room.gameState as unknown as FantasyH2HState;
+      const match = await realCricketService.getMatchDetail(st.leagueId, st.eventId, true);
+      const res = gameEngine.voteFantasyLiveSettle(room.roomCode, uid, match);
+      if (res.error || !res.room) return { error: res.error || 'Cannot settle yet.' };
+      broadcastToRoom(res.room.roomCode, {
+        type: 'room:state',
+        payload: res.room,
+        receipt: res.receipt,
+        receipts: res.receipts,
+      });
+      return res;
+    }
+
+    if (type === 'room:sync_state') {
+      const room = gameEngine.rooms.get(roomCode);
+      if (!room) return { error: 'Room not found.' };
+      const player = room.players.find((p) => p.uid === uid);
+      if (!player) return { error: 'You are not seated in this room.' };
+      if (payload.nextTurnSeat !== undefined) {
+        room.turnSeat = Number(payload.nextTurnSeat);
+      }
+      if (payload.gameState && typeof payload.gameState === 'object') {
+        room.gameState = payload.gameState as Record<string, unknown>;
+      }
+      if (payload.scores && typeof payload.scores === 'object') {
+        const scores = payload.scores as Record<string, number>;
+        for (const p of room.players) {
+          if (typeof scores[p.uid] === 'number') p.score = scores[p.uid];
+        }
+      }
+      let receipt = undefined;
+      if (payload.winnerUid) {
+        room.status = 'completed';
+        room.winnerUid = String(payload.winnerUid);
+        const cfg = gameEngine.gameConfigs.find((g) => g.id === room.gameId);
+        const payout =
+          room.mode === 'practice'
+            ? Math.round((cfg?.entryFee ?? 50) * 1.4)
+            : Math.round(room.potCoins * 0.9);
+        receipt = signReceipt({
+          uid: room.winnerUid,
+          action: `${room.gameId}_win`,
+          gameId: room.gameId,
+          netCoins: payout,
+          rankPointsDelta: 30,
+          won: true,
+          summary: `Won ${cfg?.name || room.gameId} room ${room.roomCode}`,
+        });
+      }
+      room.updatedAt = Date.now();
+      broadcastToRoom(room.roomCode, { type: 'room:state', payload: room, receipt });
+      return { room, receipt };
+    }
+
+    return { error: `Unknown room action: ${type}` };
+  };
 
   // Health & Public Config Endpoints
   app.get('/api/health', (_req, res) => {
@@ -104,7 +325,140 @@ async function startServer() {
       status: room.status,
       playerCount: room.players.length,
       maxPlayers: room.maxPlayers ?? 2,
+      playerUids: room.players.map((p) => p.uid),
     });
+  });
+
+  app.get('/api/rooms/:roomCode/state', (req, res) => {
+    const code = String(req.params.roomCode || '').trim().toUpperCase();
+    const room = gameEngine.rooms.get(code);
+    if (!room) {
+      res.status(404).json({ error: 'Room code not found.' });
+      return;
+    }
+    res.json({ ok: true, room });
+  });
+
+  app.post('/api/rooms/create', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const { gameId, mode, isPrivate, maxPlayers, isFree, entryFee, displayName } = req.body ?? {};
+    const validGame = gameEngine.gameConfigs.find((g) => g.id === gameId);
+    if (!validGame || !validGame.enabled) {
+      res.status(400).json({ error: 'Invalid or disabled game selected.' });
+      return;
+    }
+    const safeName = String(displayName || req.user?.name || req.user?.email?.split('@')[0] || 'Player').slice(0, 32);
+    const entryFeeOverride =
+      isFree === true ? 0 : typeof entryFee === 'number' && Number.isFinite(entryFee) ? entryFee : undefined;
+    const room = gameEngine.createRoom(
+      validGame.id,
+      uid,
+      safeName,
+      mode === 'practice' ? 'practice' : 'multiplayer',
+      isPrivate !== false,
+      typeof maxPlayers === 'number' ? maxPlayers : undefined,
+      entryFeeOverride
+    );
+    bindUidToRoom(uid, room.roomCode);
+    broadcastToRoom(room.roomCode, { type: 'room:state', payload: room });
+    res.json({ ok: true, room });
+  });
+
+  app.post('/api/rooms/matchmake', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const { gameId, maxPlayers, entryFee, displayName } = req.body ?? {};
+    const validGame = gameEngine.gameConfigs.find((g) => g.id === gameId);
+    if (!validGame || !validGame.enabled) {
+      res.status(400).json({ error: 'Invalid or disabled game selected.' });
+      return;
+    }
+    const safeName = String(displayName || req.user?.name || req.user?.email?.split('@')[0] || 'Player').slice(0, 32);
+    const room = gameEngine.findOrCreateMatchmaking(
+      validGame.id,
+      uid,
+      safeName,
+      typeof maxPlayers === 'number' ? maxPlayers : undefined,
+      typeof entryFee === 'number' ? entryFee : undefined
+    );
+    bindUidToRoom(uid, room.roomCode);
+    broadcastToRoom(room.roomCode, { type: 'room:state', payload: room });
+    res.json({ ok: true, room });
+  });
+
+  app.post('/api/rooms/join', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const { roomCode, expectedGameId, displayName } = req.body ?? {};
+    const safeName = String(displayName || req.user?.name || req.user?.email?.split('@')[0] || 'Player').slice(0, 32);
+    const result = gameEngine.joinRoom(
+      String(roomCode || ''),
+      uid,
+      safeName,
+      typeof expectedGameId === 'string' && expectedGameId ? (expectedGameId as GameId) : undefined
+    );
+    if (result.error || !result.room) {
+      res.status(400).json({ error: result.error || 'Cannot join room.' });
+      return;
+    }
+    bindUidToRoom(uid, result.room.roomCode);
+    broadcastToRoom(result.room.roomCode, { type: 'room:state', payload: result.room });
+    res.json({ ok: true, room: result.room, rejoined: Boolean(result.rejoined) });
+  });
+
+  app.post('/api/rooms/:roomCode/start', requireAuth, (req: AuthRequest, res) => {
+    const code = String(req.params.roomCode || '').trim().toUpperCase();
+    const result = gameEngine.startRoomEarly(code, req.user!.uid);
+    if (result.error || !result.room) {
+      res.status(400).json({ error: result.error || 'Cannot start room.' });
+      return;
+    }
+    broadcastToRoom(result.room.roomCode, { type: 'room:state', payload: result.room });
+    res.json({ ok: true, room: result.room });
+  });
+
+  app.post('/api/rooms/:roomCode/leave', requireAuth, (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const code = String(req.params.roomCode || '').trim().toUpperCase();
+    const result = gameEngine.leaveWaitingRoom(code, uid);
+    if (result.refunds && result.refunds.length > 0) {
+      for (const c of clients) {
+        if (c.roomCode === code && c.ws.readyState === WebSocket.OPEN) {
+          const mine = result.refunds.find((r) => r.uid === c.uid);
+          c.ws.send(
+            JSON.stringify({
+              type: 'room:state',
+              payload: result.cancelled ? null : result.room ?? null,
+              receipt: mine,
+            })
+          );
+          if (result.cancelled || c.uid === uid) {
+            c.roomCode = null;
+          }
+        }
+      }
+    } else if (result.room) {
+      bindUidToRoom(uid, null);
+      broadcastToRoom(result.room.roomCode, { type: 'room:state', payload: result.room });
+    } else {
+      bindUidToRoom(uid, null);
+    }
+    const myReceipt = result.refunds?.find((r) => r.uid === uid);
+    res.json({ ok: true, cancelled: Boolean(result.cancelled), room: result.room ?? null, receipt: myReceipt });
+  });
+
+  app.post('/api/rooms/:roomCode/action', requireAuth, async (req: AuthRequest, res) => {
+    const uid = req.user!.uid;
+    const code = String(req.params.roomCode || '').trim().toUpperCase();
+    const { type, payload } = (req.body ?? {}) as { type?: string; payload?: Record<string, unknown> };
+    if (typeof type !== 'string' || !type) {
+      res.status(400).json({ error: 'Action type is required.' });
+      return;
+    }
+    const result = await executeRoomAction(type, code, uid, payload ?? {});
+    if (result.error) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    res.json({ ok: true, ...result });
   });
 
   app.get('/api/cricket/live', (_req, res) => {
@@ -199,19 +553,46 @@ async function startServer() {
     res.json(result);
   });
 
-  app.post('/api/fantasy/submit', requireAuth, (req: AuthRequest, res) => {
+  app.get('/api/fantasy/matches', async (req, res) => {
+    try {
+      const force = req.query.refresh === '1';
+      const matches = await realCricketService.listMatches(force);
+      res.json({ ok: true, matches });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to fetch cricket matches.' });
+    }
+  });
+
+  app.get('/api/fantasy/match', async (req, res) => {
+    try {
+      const leagueId = typeof req.query.leagueId === 'string' ? req.query.leagueId : undefined;
+      const eventId = typeof req.query.eventId === 'string' ? req.query.eventId : undefined;
+      const force = req.query.refresh === '1';
+      const match = await realCricketService.getMatchDetail(leagueId, eventId, force);
+      res.json({ ok: true, match });
+    } catch (err) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to fetch live scorecard.' });
+    }
+  });
+
+  app.post('/api/fantasy/submit', requireAuth, async (req: AuthRequest, res) => {
     const uid = req.user!.uid;
-    const { playerIds, captainId, viceCaptainId, entryFee } = req.body ?? {};
+    const { playerIds, captainId, viceCaptainId, entryFee, leagueId, eventId } = req.body ?? {};
     if (!Array.isArray(playerIds) || typeof captainId !== 'string' || typeof viceCaptainId !== 'string') {
       res.status(400).json({ error: 'Invalid Fantasy Cricket squad payload.' });
       return;
     }
+    const realMatch =
+      typeof leagueId === 'string' && typeof eventId === 'string' && leagueId && eventId
+        ? await realCricketService.getMatchDetail(leagueId, eventId, true)
+        : undefined;
     const result = gameEngine.evaluateFantasySquad(
       uid,
       playerIds,
       captainId,
       viceCaptainId,
-      Math.max(0, Math.min(5000, Number(entryFee ?? 100)))
+      Math.max(0, Math.min(5000, Number(entryFee ?? 50))),
+      realMatch
     );
     if (!result.ok) {
       res.status(400).json(result);
@@ -687,16 +1068,6 @@ async function startServer() {
       });
     }
   });
-  const clients = new Set<ClientSocketMeta>();
-
-  const broadcastToRoom = (roomCode: string, payload: unknown) => {
-    const msg = JSON.stringify(payload);
-    for (const c of clients) {
-      if (c.roomCode === roomCode && c.ws.readyState === WebSocket.OPEN) {
-        c.ws.send(msg);
-      }
-    }
-  };
 
   gameEngine.subscribe((event) => {
     const msg = JSON.stringify(event);
@@ -721,8 +1092,12 @@ async function startServer() {
   });
 
   wss.on('connection', (ws) => {
-    const meta: ClientSocketMeta = { ws, uid: null, displayName: 'Guest', roomCode: null };
+    const meta: ClientSocketMeta = { ws, uid: null, displayName: 'Guest', roomCode: null, isAlive: true };
     clients.add(meta);
+
+    ws.on('pong', () => {
+      meta.isAlive = true;
+    });
 
     // Send immediate state snapshot
     ws.send(
@@ -747,6 +1122,12 @@ async function startServer() {
         const msg = JSON.parse(raw.toString()) as { type: string; payload?: Record<string, unknown> };
         const payload = msg.payload ?? {};
 
+        if (msg.type === 'ping') {
+          meta.isAlive = true;
+          ws.send(JSON.stringify({ type: 'pong' }));
+          return;
+        }
+
         if (msg.type === 'auth') {
           const token = String(payload.token || '');
           const decoded = await verifyBearerToken(token);
@@ -756,12 +1137,46 @@ async function startServer() {
           }
           meta.uid = decoded.uid;
           meta.displayName = String(payload.displayName || decoded.name || decoded.email?.split('@')[0] || 'Player').slice(0, 32);
+
+          // Automatically re-bind to active room on auth or explicit roomCode
+          const requestedRoom = typeof payload.roomCode === 'string' ? payload.roomCode.trim().toUpperCase() : '';
+          let activeUserRoom = requestedRoom ? gameEngine.rooms.get(requestedRoom) : undefined;
+          if (!activeUserRoom || !activeUserRoom.players.some((p) => p.uid === meta.uid)) {
+            activeUserRoom = Array.from(gameEngine.rooms.values()).find(
+              (r) => r.status !== 'completed' && r.players.some((p) => p.uid === meta.uid)
+            );
+          }
+          if (activeUserRoom) {
+            meta.roomCode = activeUserRoom.roomCode;
+            const seatPlayer = activeUserRoom.players.find((p) => p.uid === meta.uid);
+            if (seatPlayer && !seatPlayer.connected) {
+              seatPlayer.connected = true;
+              activeUserRoom.updatedAt = Date.now();
+              broadcastToRoom(activeUserRoom.roomCode, { type: 'room:state', payload: activeUserRoom });
+            } else {
+              ws.send(JSON.stringify({ type: 'room:state', payload: activeUserRoom }));
+            }
+          }
+
           ws.send(JSON.stringify({ type: 'auth:ok', payload: { uid: meta.uid, displayName: meta.displayName } }));
           return;
         }
 
         if (!meta.uid) {
           ws.send(JSON.stringify({ type: 'error', payload: { message: 'Sign in required for multiplayer actions.' } }));
+          return;
+        }
+
+        if (msg.type === 'room:rejoin') {
+          const code = String(payload.roomCode || '').trim().toUpperCase();
+          const room = gameEngine.rooms.get(code);
+          if (room && room.players.some((p) => p.uid === meta.uid)) {
+            meta.roomCode = room.roomCode;
+            const p = room.players.find((x) => x.uid === meta.uid);
+            if (p) p.connected = true;
+            room.updatedAt = Date.now();
+            broadcastToRoom(room.roomCode, { type: 'room:state', payload: room });
+          }
           return;
         }
 
@@ -863,174 +1278,10 @@ async function startServer() {
           return;
         }
 
-        if (msg.type === 'chess:move') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const from = payload.from as [number, number];
-          const to = payload.to as [number, number];
-          const promotion = typeof payload.promotion === 'string' ? payload.promotion : undefined;
-          if (!Array.isArray(from) || !Array.isArray(to) || from.length !== 2 || to.length !== 2) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid chess coordinates.' } }));
-            return;
-          }
-          const res = gameEngine.handleChessMove(
-            roomCode,
-            meta.uid,
-            [Number(from[0]), Number(from[1])],
-            [Number(to[0]), Number(to[1])],
-            promotion as 'q' | 'r' | 'b' | 'n' | undefined
-          );
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Chess move rejected.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, {
-            type: 'room:state',
-            payload: res.room,
-            receipt: res.receipt,
-            receipts: res.receipts,
-          });
-          return;
-        }
-
-        if (msg.type === 'chess:resign') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const res = gameEngine.handleChessResign(roomCode, meta.uid);
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Cannot resign.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, {
-            type: 'room:state',
-            payload: res.room,
-            receipt: res.receipt,
-          });
-          return;
-        }
-
-        if (msg.type === 'ludo:roll') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const res = gameEngine.handleLudoRoll(roomCode, meta.uid);
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Cannot roll dice.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, { type: 'room:state', payload: res.room });
-          return;
-        }
-
-        if (msg.type === 'ludo:move') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const tokenIndex = Number(payload.tokenIndex);
-          const res = gameEngine.handleLudoMove(roomCode, meta.uid, tokenIndex);
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Ludo move rejected.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, {
-            type: 'room:state',
-            payload: res.room,
-            receipt: res.receipt,
-          });
-          return;
-        }
-
-        if (msg.type === 'carrom:shoot') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const strikerX = Number(payload.strikerX);
-          const angle = Number(payload.angle);
-          const power = Number(payload.power);
-          const res = gameEngine.handleCarromShoot(roomCode, meta.uid, strikerX, angle, power);
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Carrom shot rejected.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, {
-            type: 'room:state',
-            payload: res.room,
-            receipt: res.receipt,
-          });
-          return;
-        }
-
-        if (msg.type === 'pool:shoot') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const angle = Number(payload.angle);
-          const power = Number(payload.power);
-          const cuePosRaw = payload.cuePos as { x?: unknown; y?: unknown } | undefined;
-          const cuePos =
-            cuePosRaw && typeof cuePosRaw.x === 'number' && typeof cuePosRaw.y === 'number'
-              ? { x: cuePosRaw.x, y: cuePosRaw.y }
-              : undefined;
-          const res = gameEngine.handlePoolShoot(roomCode, meta.uid, angle, power, cuePos);
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Pool shot rejected.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, {
-            type: 'room:state',
-            payload: res.room,
-            receipt: res.receipt,
-          });
-          return;
-        }
-
-        if (msg.type === 'candy:action') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const r1 = Number(payload.r1);
-          const c1 = Number(payload.c1);
-          const r2 = Number(payload.r2);
-          const c2 = Number(payload.c2);
-          const res = gameEngine.handleCandyAction(roomCode, meta.uid, r1, c1, r2, c2);
-          if (res.error || !res.room) {
-            ws.send(JSON.stringify({ type: 'error', payload: { message: res.error || 'Candy swap rejected.' } }));
-            return;
-          }
-          broadcastToRoom(res.room.roomCode, {
-            type: 'room:state',
-            payload: res.room,
-            receipt: res.receipt,
-          });
-          return;
-        }
-
-        if (msg.type === 'room:sync_state') {
-          const roomCode = String(payload.roomCode || meta.roomCode || '');
-          const room = gameEngine.rooms.get(roomCode);
-          if (!room) return;
-          const player = room.players.find((p) => p.uid === meta.uid);
-          if (!player) return;
-          if (payload.nextTurnSeat !== undefined) {
-            room.turnSeat = Number(payload.nextTurnSeat);
-          }
-          if (payload.gameState && typeof payload.gameState === 'object') {
-            room.gameState = payload.gameState as Record<string, unknown>;
-          }
-          if (payload.scores && typeof payload.scores === 'object') {
-            const scores = payload.scores as Record<string, number>;
-            for (const p of room.players) {
-              if (typeof scores[p.uid] === 'number') p.score = scores[p.uid];
-            }
-          }
-          let receipt = undefined;
-          if (payload.winnerUid) {
-            room.status = 'completed';
-            room.winnerUid = String(payload.winnerUid);
-            const cfg = gameEngine.gameConfigs.find((g) => g.id === room.gameId);
-            const payout = room.mode === 'practice'
-              ? Math.round((cfg?.entryFee ?? 50) * 1.4)
-              : Math.round(room.potCoins * 0.9);
-            receipt = signReceipt({
-              uid: room.winnerUid,
-              action: `${room.gameId}_win`,
-              gameId: room.gameId,
-              netCoins: payout,
-              rankPointsDelta: 30,
-              won: true,
-              summary: `Won ${cfg?.name || room.gameId} room ${room.roomCode}`,
-            });
-          }
-          room.updatedAt = Date.now();
-          broadcastToRoom(room.roomCode, { type: 'room:state', payload: room, receipt });
+        const actionCode = String(payload.roomCode || meta.roomCode || '');
+        const actionRes = await executeRoomAction(msg.type, actionCode, meta.uid, payload);
+        if (actionRes.error) {
+          ws.send(JSON.stringify({ type: 'error', payload: { message: actionRes.error } }));
         }
       } catch {
         ws.send(JSON.stringify({ type: 'error', payload: { message: 'Malformed WebSocket message.' } }));
@@ -1045,6 +1296,46 @@ async function startServer() {
     });
   });
 
+  // WebSocket 25s ping keepalive (prevents Cloud Run idle connection drops)
+  setInterval(() => {
+    for (const c of clients) {
+      if (!c.isAlive) {
+        c.ws.terminate();
+        clients.delete(c);
+        continue;
+      }
+      c.isAlive = false;
+      if (c.ws.readyState === WebSocket.OPEN) {
+        c.ws.ping();
+      }
+    }
+  }, 25_000);
+
+  // Live Real-Cricket Fantasy H2H auto-sync every 15 seconds
+  setInterval(() => {
+    void (async () => {
+      for (const room of gameEngine.rooms.values()) {
+        if (room.gameId !== 'fantasy_cricket' || room.status === 'completed') continue;
+        const st = room.gameState as unknown as FantasyH2HState;
+        if (!st?.eventId || Object.keys(st.squads || {}).length === 0) continue;
+        try {
+          const match = await realCricketService.getMatchDetail(st.leagueId, st.eventId, true);
+          const res = gameEngine.refreshFantasyRoomScores(room.roomCode, match);
+          if (res.room) {
+            broadcastToRoom(res.room.roomCode, {
+              type: 'room:state',
+              payload: res.room,
+              receipt: res.receipt,
+              receipts: res.receipts,
+            });
+          }
+        } catch {
+          // ignore transient external API fetch error
+        }
+      }
+    })();
+  }, 15_000);
+
   if (process.env.NODE_ENV === 'production') {
     const distPath = path.resolve(__dirname, 'dist');
     app.use(express.static(distPath));
@@ -1056,7 +1347,7 @@ async function startServer() {
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        ws: { server },
+        ws: process.env.DISABLE_HMR === 'true' ? false : { server },
       },
       appType: 'spa',
     });

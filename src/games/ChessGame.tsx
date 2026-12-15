@@ -1,9 +1,11 @@
-import { useMemo, useState } from 'react';
-import { Crown, Flag, ShieldAlert, Users } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Crown, Flag, RefreshCw, ShieldAlert, Users } from 'lucide-react';
+import { GamePlayModeBar, type PlayMode } from '../components/GamePlayModeBar.tsx';
 import { MultiplayerRoomBar } from '../components/MultiplayerRoomBar.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 import { soundFx } from '../lib/sound.ts';
 import {
+  applyChessMove,
   createInitialChessState,
   getLegalMovesForSquare,
   type ChessColor,
@@ -11,6 +13,7 @@ import {
   type ChessPieceType,
   type ChessState,
 } from '../shared/chessEngine.ts';
+import { pickChessBotMove } from '../shared/gameBots.ts';
 
 function ChessPieceSvg({ piece }: { piece: ChessPiece }) {
   const isWhite = piece.color === 'w';
@@ -77,53 +80,115 @@ function ChessPieceSvg({ piece }: { piece: ChessPiece }) {
 }
 
 export function ChessGame({ entryFee }: { entryFee: number }) {
-  const { user, activeRoom, sendWs, showToast } = usePlatform();
+  const { user, activeRoom, pendingInviteRoomCode, sendWs, showToast } = usePlatform();
+  const isChessRoom = Boolean(activeRoom && activeRoom.gameId === 'chess');
+  const room = isChessRoom ? activeRoom! : null;
+
+  const [mode, setMode] = useState<PlayMode>(() =>
+    isChessRoom || pendingInviteRoomCode ? 'online' : 'bot'
+  );
+  const [localChess, setLocalChess] = useState<ChessState>(() => createInitialChessState());
   const [selected, setSelected] = useState<[number, number] | null>(null);
   const [pendingPromo, setPendingPromo] = useState<{ from: [number, number]; to: [number, number] } | null>(null);
   const [confirmResign, setConfirmResign] = useState(false);
 
-  const isChessRoom = Boolean(activeRoom && activeRoom.gameId === 'chess');
-  const room = isChessRoom ? activeRoom! : null;
+  useEffect(() => {
+    if (isChessRoom || pendingInviteRoomCode) {
+      setMode('online');
+    }
+  }, [isChessRoom, pendingInviteRoomCode]);
+
   const chessState: ChessState = useMemo(() => {
-    if (room?.gameState && Array.isArray((room.gameState as Partial<ChessState>).board)) {
+    if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as Partial<ChessState>).board)) {
       return room.gameState as unknown as ChessState;
     }
-    return createInitialChessState();
-  }, [room]);
+    return localChess;
+  }, [mode, room, localChess]);
 
   const myPlayer = room?.players.find((p) => p.uid === user?.uid);
   const mySeat = myPlayer?.seat ?? 0;
-  const myColor: ChessColor = mySeat === 0 ? 'w' : 'b';
-  const isActive = room?.status === 'active';
-  const isMyTurn = isActive && chessState.turn === myColor && chessState.outcome === 'ongoing';
 
-  // Flip board for Black player so their pieces sit at bottom
-  const flipped = Boolean(room && mySeat === 1);
+  const isActive = mode === 'online' ? room?.status === 'active' : chessState.outcome === 'ongoing';
+  const controlColor: ChessColor =
+    mode === 'bot' ? 'w' : mode === 'offline' ? chessState.turn : mySeat === 0 ? 'w' : 'b';
+  const controlSeat = controlColor === 'w' ? 0 : 1;
+
+  const isMyTurn =
+    mode === 'online'
+      ? Boolean(room?.status === 'active' && chessState.turn === (mySeat === 0 ? 'w' : 'b') && chessState.outcome === 'ongoing')
+      : mode === 'bot'
+        ? chessState.turn === 'w' && chessState.outcome === 'ongoing'
+        : chessState.outcome === 'ongoing';
+
+  // Bot turn scheduler (Zero coins, offline-capable)
+  useEffect(() => {
+    if (mode !== 'bot' || localChess.outcome !== 'ongoing' || localChess.turn !== 'b') return;
+    const timer = setTimeout(() => {
+      const botMove = pickChessBotMove(localChess);
+      if (!botMove) return;
+      const res = applyChessMove(localChess, 1, botMove.from, botMove.to, botMove.promotion);
+      if (res.ok && res.state) {
+        soundFx.playClick();
+        setLocalChess(res.state);
+      }
+    }, 550);
+    return () => clearTimeout(timer);
+  }, [mode, localChess]);
+
+  // Keep board rigid (only flips for Black seat in online multiplayer)
+  const flipped = mode === 'online' && Boolean(room && mySeat === 1);
 
   const legalTargets = useMemo(() => {
     if (!selected || !isMyTurn) return [];
     return getLegalMovesForSquare(chessState, selected[0], selected[1]);
   }, [selected, isMyTurn, chessState]);
 
-  const submitMove = (from: [number, number], to: [number, number], promotion?: ChessPieceType) => {
-    if (!room) return;
+  const restartLocalMatch = () => {
+    setLocalChess(createInitialChessState());
+    setSelected(null);
+    setPendingPromo(null);
+    setConfirmResign(false);
     soundFx.playClick();
-    sendWs('chess:move', { roomCode: room.roomCode, from, to, promotion });
+  };
+
+  const handleModeChange = (next: PlayMode) => {
+    setMode(next);
+    setSelected(null);
+    setPendingPromo(null);
+    setConfirmResign(false);
+    if (next !== 'online') {
+      setLocalChess(createInitialChessState());
+    }
+  };
+
+  const submitMove = (from: [number, number], to: [number, number], promotion?: ChessPieceType) => {
+    soundFx.playClick();
+    if (mode === 'online') {
+      if (!room) return;
+      sendWs('chess:move', { roomCode: room.roomCode, from, to, promotion });
+    } else {
+      const res = applyChessMove(localChess, controlSeat, from, to, promotion);
+      if (res.ok && res.state) {
+        setLocalChess(res.state);
+      } else if (res.error) {
+        showToast(res.error, 'error');
+      }
+    }
     setSelected(null);
     setPendingPromo(null);
   };
 
   const handleSquareClick = (r: number, c: number) => {
-    if (!room) {
-      showToast('Create or join a coin room using Room Code to play Chess.', 'info');
+    if (mode === 'online' && !room) {
+      showToast('Create or join a Room Code to play online Chess.', 'info');
       return;
     }
-    if (!isActive) {
+    if (mode === 'online' && !isActive) {
       showToast('Waiting for your opponent to join the room.', 'info');
       return;
     }
     if (!isMyTurn) {
-      showToast('Wait for your opponent to make their move.', 'info');
+      showToast(mode === 'bot' ? 'Arena Bot is thinking...' : 'Wait for your opponent to make their move.', 'info');
       return;
     }
 
@@ -141,7 +206,7 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
     }
 
     const clickedPiece = chessState.board[r][c];
-    if (clickedPiece && clickedPiece.color === myColor) {
+    if (clickedPiece && clickedPiece.color === controlColor) {
       setSelected([r, c]);
     } else {
       setSelected(null);
@@ -152,24 +217,32 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
   const colOrder = flipped ? [7, 6, 5, 4, 3, 2, 1, 0] : [0, 1, 2, 3, 4, 5, 6, 7];
   const files = 'abcdefgh';
 
+  const seatLabels: [string, string] =
+    mode === 'online'
+      ? [room?.players[0]?.displayName || 'Waiting...', room?.players[1]?.displayName || 'Waiting...']
+      : mode === 'bot'
+        ? [user?.displayName || 'You', 'Chess Bot (AI)']
+        : ['Player 1', 'Player 2'];
+
   return (
     <div>
-      <MultiplayerRoomBar
-        gameId="chess"
-        entryFee={entryFee}
-        playerCount={2}
-        stakeOptions={[25, 50, 100, 250, 500]}
-        allowPractice={false}
-        requireCoins={true}
+      <GamePlayModeBar
+        mode={mode}
+        onModeChange={handleModeChange}
+        onRestartLocal={restartLocalMatch}
+        onlineLabel="2P Online (Room Code)"
+        offlineLabel="2P Offline Pass & Play"
       />
 
-      {!room && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/60 bg-[#091c13] px-4 py-3 text-xs text-slate-300">
-          <span>
-            <strong className="text-emerald-300">Real Player vs Player Chess:</strong> Create a room &amp; send the Room Code to your friend, or click an open Coin Table above. No bots!
-          </span>
-          <span className="font-mono text-amber-300">90% Pot Payout</span>
-        </div>
+      {mode === 'online' && (
+        <MultiplayerRoomBar
+          gameId="chess"
+          entryFee={entryFee}
+          playerCount={2}
+          stakeOptions={[0, 25, 50, 100, 250, 500]}
+          allowPractice={false}
+          requireCoins={false}
+        />
       )}
 
       <div className="flex flex-col items-start gap-6 lg:flex-row">
@@ -253,7 +326,7 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
                         onClick={() => submitMove(pendingPromo.from, pendingPromo.to, t)}
                         className="flex h-14 w-14 items-center justify-center rounded-lg border border-emerald-700 bg-[#05120c] hover:border-amber-400"
                       >
-                        <ChessPieceSvg piece={{ type: t, color: myColor }} />
+                        <ChessPieceSvg piece={{ type: t, color: controlColor }} />
                       </button>
                     ))}
                   </div>
@@ -270,7 +343,13 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
               <div className="flex items-center gap-2">
                 <Users className="h-4 w-4 text-emerald-400" />
                 <span className="font-display text-sm font-bold text-white">
-                  {room ? `Room ${room.roomCode}` : 'Lobby Ready'}
+                  {mode === 'online'
+                    ? room
+                      ? `Room ${room.roomCode}`
+                      : 'Online Chess'
+                    : mode === 'bot'
+                      ? 'Chess vs Bot (Free)'
+                      : '2P Offline Chess (Free)'}
                 </span>
               </div>
               <span
@@ -284,21 +363,27 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
               >
                 {chessState.outcome !== 'ongoing'
                   ? chessState.outcome.toUpperCase()
-                  : !room
+                  : mode === 'online' && !room
                     ? 'Join or Create Room'
-                    : room.status === 'waiting'
+                    : mode === 'online' && room?.status === 'waiting'
                       ? 'Waiting for Opponent'
-                      : isMyTurn
-                        ? `Your Turn (${myColor === 'w' ? 'White' : 'Black'})`
-                        : `Opponent's Turn (${chessState.turn === 'w' ? 'White' : 'Black'})`}
+                      : mode === 'offline'
+                        ? `${chessState.turn === 'w' ? 'Player 1 (White)' : 'Player 2 (Black)'} Turn`
+                        : isMyTurn
+                          ? `Your Turn (${controlColor === 'w' ? 'White' : 'Black'})`
+                          : mode === 'bot'
+                            ? 'Bot Thinking...'
+                            : `Opponent Turn (${chessState.turn === 'w' ? 'White' : 'Black'})`}
               </span>
             </div>
 
             <div className="mt-3 grid gap-2.5 sm:grid-cols-2">
               {[0, 1].map((seatIdx) => {
-                const p = room?.players[seatIdx];
                 const isTurn = isActive && chessState.turn === (seatIdx === 0 ? 'w' : 'b');
                 const captured = seatIdx === 0 ? chessState.capturedByWhite : chessState.capturedByBlack;
+                const wonHere =
+                  chessState.winnerSeat === seatIdx ||
+                  (mode === 'online' && room?.winnerUid && room.players[seatIdx]?.uid === room.winnerUid);
                 return (
                   <div
                     key={seatIdx}
@@ -308,12 +393,10 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
                   >
                     <div className="flex items-center justify-between text-xs">
                       <span className="font-semibold text-white">
-                        {p ? p.displayName : 'Waiting...'}{' '}
+                        {seatLabels[seatIdx]}{' '}
                         <span className="text-slate-400">({seatIdx === 0 ? 'White' : 'Black'})</span>
                       </span>
-                      {room?.winnerUid && p && room.winnerUid === p.uid && (
-                        <Crown className="h-3.5 w-3.5 text-amber-300" />
-                      )}
+                      {wonHere && <Crown className="h-3.5 w-3.5 text-amber-300" />}
                     </div>
                     <div className="mt-2 flex min-h-[22px] flex-wrap items-center gap-0.5">
                       {captured.map((cp, i) => (
@@ -340,7 +423,7 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
             <p className="mt-3 text-xs text-slate-300">{chessState.lastEvent}</p>
 
             {isActive && chessState.outcome === 'ongoing' && (
-              <div className="mt-3 flex items-center gap-2 border-t border-emerald-900/60 pt-3">
+              <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-emerald-900/60 pt-3">
                 {!confirmResign ? (
                   <button
                     type="button"
@@ -355,7 +438,19 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
                     <button
                       type="button"
                       onClick={() => {
-                        if (room) sendWs('chess:resign', { roomCode: room.roomCode });
+                        if (mode === 'online' && room) {
+                          sendWs('chess:resign', { roomCode: room.roomCode });
+                        } else {
+                          const loserSeat = mode === 'bot' ? 0 : chessState.turn === 'w' ? 0 : 1;
+                          const winnerSeat = loserSeat === 0 ? 1 : 0;
+                          setLocalChess((prev) => ({
+                            ...prev,
+                            outcome: 'resigned',
+                            winnerSeat,
+                            resignedSeat: loserSeat,
+                            lastEvent: `${seatLabels[loserSeat]} resigned. ${seatLabels[winnerSeat]} wins!`,
+                          }));
+                        }
                         setConfirmResign(false);
                       }}
                       className="rounded-md bg-rose-500 px-3 py-1 font-semibold text-white"
@@ -371,6 +466,18 @@ export function ChessGame({ entryFee }: { entryFee: number }) {
                     </button>
                   </div>
                 )}
+              </div>
+            )}
+
+            {mode !== 'online' && chessState.outcome !== 'ongoing' && (
+              <div className="mt-3 border-t border-emerald-900/60 pt-3">
+                <button
+                  type="button"
+                  onClick={restartLocalMatch}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Play Again
+                </button>
               </div>
             )}
           </div>

@@ -28,11 +28,17 @@ import {
   executePoolShot,
   type PoolState,
 } from '../shared/poolEngine.ts';
+import {
+  pickBalancedFantasyXI,
+  scoreFantasySquad,
+  validateFantasySquad,
+} from '../shared/fantasyCricket.ts';
 import { DEFAULT_GAME_CONFIGS, FANTASY_PLAYER_POOL } from '../shared/catalog.ts';
 import type {
   AndarBaharCard,
   AndarBaharRoundState,
   CricketLiveMatchState,
+  FantasyH2HState,
   GameConfig,
   GameId,
   MultiplayerRoomState,
@@ -41,6 +47,7 @@ import type {
   PaymentRequestType,
   PredictionRoundState,
   QuizQuestionPublic,
+  RealCricketMatchDetail,
   RoomPlayer,
   SecurityLogItem,
   SignedReceipt,
@@ -794,6 +801,28 @@ class MalamalServerEngine {
     if (gameId === 'pool') {
       return createInitialPoolState() as unknown as Record<string, unknown>;
     }
+    if (gameId === 'fantasy_cricket') {
+      const initFantasy: FantasyH2HState = {
+        leagueId: '',
+        eventId: '',
+        matchTitle: 'Live Real Cricket Match',
+        leagueName: 'Real Cricket Feed',
+        teamA: 'Team A',
+        teamAAbbr: 'TMA',
+        teamAScore: '—',
+        teamB: 'Team B',
+        teamBAbbr: 'TMB',
+        teamBScore: '—',
+        matchState: 'in',
+        statusSummary: 'Select a live match & lock both Head-to-Head XIs.',
+        squads: {},
+        liveScores: {},
+        settleVotes: [],
+        lastUpdatedAt: Date.now(),
+        lastEvent: 'Create or join H2H room and lock your 11-player XI!',
+      };
+      return initFantasy as unknown as Record<string, unknown>;
+    }
     return { moves: [], turnCount: 0 };
   }
 
@@ -818,8 +847,7 @@ class MalamalServerEngine {
       typeof entryFeeOverride === 'number' && Number.isFinite(entryFeeOverride)
         ? Math.max(0, Math.min(10000, Math.round(entryFeeOverride)))
         : config?.entryFee ?? 50;
-    const baseFee = forbidBots ? Math.max(10, requestedFee || config?.entryFee || 50) : requestedFee;
-    const entryFee = effectiveMode === 'practice' ? 0 : baseFee;
+    const entryFee = effectiveMode === 'practice' ? 0 : requestedFee;
     const roomCode = crypto.randomBytes(3).toString('hex').toUpperCase();
 
     const players: RoomPlayer[] = [
@@ -867,7 +895,7 @@ class MalamalServerEngine {
     uid: string,
     displayName: string,
     expectedGameId?: GameId
-  ): { room?: MultiplayerRoomState; error?: string } {
+  ): { room?: MultiplayerRoomState; rejoined?: boolean; error?: string } {
     const code = roomCode.trim().toUpperCase();
     const room = this.rooms.get(code);
     if (!room) return { error: 'Room code not found.' };
@@ -880,7 +908,7 @@ class MalamalServerEngine {
     if (existingPlayer) {
       existingPlayer.connected = true;
       room.updatedAt = Date.now();
-      return { room };
+      return { room, rejoined: true };
     }
 
     const config = this.gameConfigs.find((g) => g.id === room.gameId);
@@ -906,7 +934,7 @@ class MalamalServerEngine {
       }
     }
     room.updatedAt = Date.now();
-    return { room };
+    return { room, rejoined: false };
   }
 
   startRoomEarly(roomCode: string, uid: string): { room?: MultiplayerRoomState; error?: string } {
@@ -992,11 +1020,10 @@ class MalamalServerEngine {
       2,
       Math.min(configMax, Number.isFinite(maxPlayersOverride) ? Math.round(maxPlayersOverride!) : 2)
     );
-    const requestedFee =
+    const effectiveFee =
       typeof entryFeeOverride === 'number' && Number.isFinite(entryFeeOverride)
         ? Math.max(0, Math.min(10000, Math.round(entryFeeOverride)))
         : config?.entryFee ?? 50;
-    const effectiveFee = this.noBotGames.has(gameId) ? Math.max(10, requestedFee) : requestedFee;
     const queueKey = `${gameId}:${targetPlayers}:${effectiveFee}`;
     const waitingCode = this.matchmakingQueues.get(queueKey);
     if (waitingCode) {
@@ -1749,13 +1776,274 @@ class MalamalServerEngine {
     };
   }
 
+  private syncFantasyStateWithMatch(state: FantasyH2HState, match: RealCricketMatchDetail) {
+    state.leagueId = match.leagueId;
+    state.eventId = match.eventId;
+    state.matchTitle = match.title;
+    state.leagueName = match.leagueName;
+    state.teamA = match.teamA;
+    state.teamAAbbr = match.teamAAbbr;
+    state.teamAScore = match.teamAScore;
+    state.teamB = match.teamB;
+    state.teamBAbbr = match.teamBAbbr;
+    state.teamBScore = match.teamBScore;
+    state.matchState = match.state;
+    state.statusSummary = match.statusSummary || match.statusDetail;
+    state.lastUpdatedAt = Date.now();
+  }
+
+  private recomputeFantasyRoomScores(room: MultiplayerRoomState, match: RealCricketMatchDetail) {
+    const state = room.gameState as unknown as FantasyH2HState;
+    for (const p of room.players) {
+      const sq = state.squads[p.seat];
+      if (sq) {
+        const live = scoreFantasySquad(sq, match.players);
+        state.liveScores[p.seat] = live;
+        p.score = live.totalPoints;
+      }
+    }
+  }
+
+  private finalizeFantasyH2HRoom(
+    room: MultiplayerRoomState,
+    state: FantasyH2HState
+  ): { room: MultiplayerRoomState; receipt?: SignedReceipt; receipts?: SignedReceipt[] } {
+    const p0 = room.players[0];
+    const p1 = room.players[1];
+    const s0 = state.liveScores[0]?.totalPoints ?? 0;
+    const s1 = state.liveScores[1]?.totalPoints ?? 0;
+
+    room.status = 'completed';
+    room.updatedAt = Date.now();
+
+    if (s0 === s1 && p0 && p1) {
+      room.winnerUid = 'draw';
+      state.lastEvent = `Head-to-Head Tied at ${s0} pts each! Entry coins refunded.`;
+      const receipts =
+        room.entryFee > 0
+          ? room.players
+              .filter((p) => p.uid !== 'server_ai_bot')
+              .map((p) =>
+                signReceipt({
+                  uid: p.uid,
+                  action: 'room_refund',
+                  gameId: 'fantasy_cricket',
+                  netCoins: room.entryFee,
+                  rankPointsDelta: 10,
+                  won: false,
+                  summary: `Fantasy H2H Draw (${s0} - ${s1} pts) in ${state.matchTitle}`,
+                })
+              )
+          : undefined;
+      return { room, receipts };
+    }
+
+    const winner = s0 >= s1 ? p0 : p1;
+    if (!winner) return { room };
+
+    room.winnerUid = winner.uid;
+    state.lastEvent = `${winner.displayName} won Fantasy H2H (${Math.max(s0, s1)} vs ${Math.min(s0, s1)} pts) on ${state.matchTitle}!`;
+
+    if (winner.uid === 'server_ai_bot') {
+      return { room };
+    }
+
+    const winCoins =
+      room.mode === 'practice'
+        ? 0
+        : Math.max(room.entryFee, Math.round(room.potCoins * 0.9));
+
+    const receipt = signReceipt({
+      uid: winner.uid,
+      action: 'fantasy_cricket_win',
+      gameId: 'fantasy_cricket',
+      netCoins: winCoins,
+      rankPointsDelta: 35,
+      won: true,
+      summary: `Won Fantasy H2H (${Math.max(s0, s1)} - ${Math.min(s0, s1)} pts) on ${state.matchTitle}`,
+    });
+
+    return { room, receipt };
+  }
+
+  setFantasyRoomMatch(
+    roomCode: string,
+    uid: string,
+    match: RealCricketMatchDetail
+  ): { room?: MultiplayerRoomState; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'fantasy_cricket') return { error: 'Fantasy H2H room not found.' };
+    if (room.hostUid !== uid) return { error: 'Only the room host can change the match.' };
+    if (room.status === 'completed') return { error: 'Contest already settled.' };
+
+    const state = room.gameState as unknown as FantasyH2HState;
+    if (Object.keys(state.squads || {}).length > 0 && state.eventId && state.eventId !== match.eventId) {
+      return { error: 'Cannot switch match after a squad has been locked.' };
+    }
+    this.syncFantasyStateWithMatch(state, match);
+    state.lastEvent = `Contest match set to ${match.title} (${match.statusSummary || match.statusDetail}).`;
+    room.updatedAt = Date.now();
+    return { room };
+  }
+
+  lockFantasyRoomSquad(
+    roomCode: string,
+    uid: string,
+    match: RealCricketMatchDetail,
+    playerIds: string[],
+    captainId: string,
+    viceCaptainId: string
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; receipts?: SignedReceipt[]; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'fantasy_cricket') return { error: 'Fantasy H2H room not found.' };
+    if (room.status === 'completed') return { error: 'Contest already completed.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this Fantasy H2H room.' };
+
+    const state = room.gameState as unknown as FantasyH2HState;
+    if (state.eventId && state.eventId !== match.eventId) {
+      return { error: `This H2H room is locked to ${state.matchTitle}.` };
+    }
+
+    const valid = validateFantasySquad(playerIds, captainId, viceCaptainId, match.players);
+    if (!valid.ok) {
+      return { error: valid.error || 'Invalid Dream11 squad.' };
+    }
+
+    this.syncFantasyStateWithMatch(state, match);
+    state.squads[player.seat] = {
+      playerIds: Array.from(new Set(playerIds)),
+      captainId,
+      viceCaptainId,
+      lockedAt: Date.now(),
+    };
+
+    // If vs Arena Bot practice room, auto-draft a valid Bot XI on the same real match
+    if (room.mode === 'practice' && !state.squads[1]) {
+      const botPick = pickBalancedFantasyXI(match.players, room.roomCode.charCodeAt(0) + 11);
+      if (botPick) {
+        state.squads[1] = {
+          playerIds: botPick.playerIds,
+          captainId: botPick.captainId,
+          viceCaptainId: botPick.viceCaptainId,
+          lockedAt: Date.now(),
+        };
+      }
+    }
+
+    this.recomputeFantasyRoomScores(room, match);
+
+    const bothLocked = Boolean(state.squads[0] && state.squads[1]);
+    state.lastEvent = bothLocked
+      ? `Both XIs locked on ${match.title}! Tracking real live cricket scores...`
+      : `${player.displayName} locked their Dream11 XI (${valid.creditsUsed?.toFixed(1)} Cr). Waiting for opponent XI...`;
+    room.updatedAt = Date.now();
+
+    if (bothLocked && room.status === 'active' && match.state === 'post') {
+      return this.finalizeFantasyH2HRoom(room, state);
+    }
+
+    return { room };
+  }
+
+  refreshFantasyRoomScores(
+    roomCode: string,
+    match: RealCricketMatchDetail
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; receipts?: SignedReceipt[]; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'fantasy_cricket') return { error: 'Fantasy H2H room not found.' };
+    const state = room.gameState as unknown as FantasyH2HState;
+    this.syncFantasyStateWithMatch(state, match);
+    this.recomputeFantasyRoomScores(room, match);
+    room.updatedAt = Date.now();
+
+    const bothLocked = Boolean(state.squads[0] && state.squads[1]);
+    if (bothLocked && room.status === 'active' && match.state === 'post') {
+      return this.finalizeFantasyH2HRoom(room, state);
+    }
+
+    return { room };
+  }
+
+  voteFantasyLiveSettle(
+    roomCode: string,
+    uid: string,
+    match: RealCricketMatchDetail
+  ): { room?: MultiplayerRoomState; receipt?: SignedReceipt; receipts?: SignedReceipt[]; error?: string } {
+    const room = this.rooms.get(roomCode.trim().toUpperCase());
+    if (!room || room.gameId !== 'fantasy_cricket') return { error: 'Fantasy H2H room not found.' };
+    if (room.status !== 'active') return { error: 'Contest must be active with 2 players.' };
+    const player = room.players.find((p) => p.uid === uid);
+    if (!player) return { error: 'You are not seated in this room.' };
+
+    const state = room.gameState as unknown as FantasyH2HState;
+    if (!state.squads[0] || !state.squads[1]) {
+      return { error: 'Both players must lock their XI before settling.' };
+    }
+
+    this.syncFantasyStateWithMatch(state, match);
+    this.recomputeFantasyRoomScores(room, match);
+
+    if (!state.settleVotes.includes(player.seat)) {
+      state.settleVotes.push(player.seat);
+    }
+
+    const canSettleNow =
+      match.state === 'post' ||
+      room.mode === 'practice' ||
+      (state.settleVotes.includes(0) && state.settleVotes.includes(1));
+
+    if (canSettleNow) {
+      return this.finalizeFantasyH2HRoom(room, state);
+    }
+
+    state.lastEvent = `${player.displayName} requested Live Score settlement. Waiting for opponent confirmation...`;
+    room.updatedAt = Date.now();
+    return { room };
+  }
+
   evaluateFantasySquad(
     uid: string,
     playerIds: string[],
     captainId: string,
     viceCaptainId: string,
-    entryFee: number
+    entryFee: number,
+    realMatch?: RealCricketMatchDetail
   ): { ok: boolean; error?: string; totalPoints?: number; opponentPoints?: number; breakdown?: Array<{ name: string; points: number }>; receipt?: SignedReceipt } {
+    if (realMatch && realMatch.players.length >= 11) {
+      const valid = validateFantasySquad(playerIds, captainId, viceCaptainId, realMatch.players);
+      if (!valid.ok) {
+        return { ok: false, error: valid.error };
+      }
+      const userScore = scoreFantasySquad(
+        { playerIds: Array.from(new Set(playerIds)), captainId, viceCaptainId, lockedAt: Date.now() },
+        realMatch.players
+      );
+      const botPick = pickBalancedFantasyXI(realMatch.players, Date.now() % 97);
+      const botScore = botPick
+        ? scoreFantasySquad({ ...botPick, lockedAt: Date.now() }, realMatch.players)
+        : { totalPoints: 0, breakdown: [] };
+
+      const won = userScore.totalPoints >= botScore.totalPoints;
+      const payout = won ? Math.round(entryFee * 1.9) : 0;
+      const receipt = signReceipt({
+        uid,
+        action: 'fantasy_cricket_settle',
+        gameId: 'fantasy_cricket',
+        netCoins: payout,
+        rankPointsDelta: won ? 35 : 8,
+        won,
+        summary: `Fantasy H2H (${realMatch.title}): ${userScore.totalPoints} vs ${botScore.totalPoints} pts`,
+      });
+      return {
+        ok: true,
+        totalPoints: userScore.totalPoints,
+        opponentPoints: botScore.totalPoints,
+        breakdown: userScore.breakdown.map((b) => ({ name: b.name, points: b.totalPoints })),
+        receipt,
+      };
+    }
+
     const unique = Array.from(new Set(playerIds));
     if (unique.length !== 11) {
       return { ok: false, error: 'Select exactly 11 unique players.' };
@@ -1785,7 +2073,7 @@ class MalamalServerEngine {
     const totalPoints = breakdown.reduce((sum, item) => sum + item.points, 0);
     const opponentPoints = 680 + crypto.randomInt(-60, 95);
     const won = totalPoints >= opponentPoints;
-    const payout = won ? Math.round(entryFee * 2.5) : 0;
+    const payout = won ? Math.round(entryFee * 1.9) : 0;
 
     const receipt = signReceipt({
       uid,

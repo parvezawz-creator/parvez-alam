@@ -157,7 +157,7 @@ interface PlatformContextValue {
     isFree?: boolean;
     entryFee?: number;
   }) => Promise<void>;
-  joinMultiplayerRoomByCode: (roomCode: string, expectedGameId: GameId) => Promise<void>;
+  joinMultiplayerRoomByCode: (roomCode: string, expectedGameId?: GameId) => Promise<boolean>;
   startRoomEarly: (roomCode: string) => Promise<void>;
   leaveActiveRoom: () => void;
   setActiveRoom: React.Dispatch<React.SetStateAction<MultiplayerRoomState | null>>;
@@ -282,6 +282,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     Math.floor(Math.floor(Date.now() / PREDICTION_ROUND_DURATION_MS) / 12)
   );
   const wsRef = useRef<WebSocket | null>(null);
+  const wsAuthedRef = useRef<boolean>(false);
   const walletRef = useRef<VirtualWallet | null>(null);
   walletRef.current = wallet;
   const activeRoomRef = useRef<MultiplayerRoomState | null>(null);
@@ -694,18 +695,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
     unsubs.push(
       onSnapshot(
-        query(collection(db, 'publicProfiles'), where('gamesPlayed', '>=', 0), orderBy('gamesPlayed', 'desc'), limit(25)),
-        (snap) => {
-          const rows = snap.docs.map((d) => d.data() as PublicProfile);
-          rows.sort((a, b) => b.rankPoints - a.rankPoints);
-          setLeaderboard(rows);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'publicProfiles')
-      )
-    );
-
-    unsubs.push(
-      onSnapshot(
         query(collection(db, 'gameConfigs'), where('enabled', 'in', [true, false])),
         (snap) => {
           if (!snap.empty) {
@@ -715,6 +704,8 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
                 ...def,
                 ...(byId.get(def.id) || {}),
                 supportsMultiplayer: def.supportsMultiplayer,
+                minPlayers: def.minPlayers,
+                maxPlayers: def.maxPlayers,
               }))
             );
           }
@@ -798,6 +789,24 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       unsubs.forEach((u) => u());
     };
   }, [authReady, user]);
+
+  // Admin-only listener for global player rank standings
+  useEffect(() => {
+    if (!authReady || !user || !isAdmin) {
+      setLeaderboard([]);
+      return;
+    }
+    const unsub = onSnapshot(
+      query(collection(db, 'publicProfiles'), where('gamesPlayed', '>=', 0), orderBy('gamesPlayed', 'desc'), limit(50)),
+      (snap) => {
+        const rows = snap.docs.map((d) => d.data() as PublicProfile);
+        rows.sort((a, b) => b.rankPoints - a.rankPoints);
+        setLeaderboard(rows);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'publicProfiles')
+    );
+    return () => unsub();
+  }, [authReady, user, isAdmin]);
 
   // Shared Firestore pool synchronization on static deployments (Vercel / Netlify)
   useEffect(() => {
@@ -1221,35 +1230,53 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     [upiSettings, apiFetch, showToast]
   );
 
-  // WebSocket Connection with Reconnection & Token Auth
+  // WebSocket Connection with Reconnection, Ping Keepalive, Token Auth & Room Rejoin
   useEffect(() => {
     let closedByUnmount = false;
     let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+    let pingTimer: ReturnType<typeof setInterval> | null = null;
+    let attempt = 0;
 
     const connect = () => {
-      if (backendAvailableRef.current === false) return;
+      if (closedByUnmount) return;
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${proto}//${window.location.host}/ws`);
       wsRef.current = ws;
+      wsAuthedRef.current = false;
 
       ws.onopen = async () => {
+        attempt = 0;
         setWsConnected(true);
         setBackendAvailable(true);
+        if (pingTimer) clearInterval(pingTimer);
+        pingTimer = setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, 22_000);
+
         if (auth.currentUser) {
-          const token = await auth.currentUser.getIdToken();
-          ws.send(
-            JSON.stringify({
-              type: 'auth',
-              payload: {
-                token,
-                displayName:
-                  auth.currentUser.displayName ||
-                  auth.currentUser.phoneNumber ||
-                  auth.currentUser.email?.split('@')[0] ||
-                  'Player',
-              },
-            })
-          );
+          try {
+            const token = await auth.currentUser.getIdToken();
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(
+                JSON.stringify({
+                  type: 'auth',
+                  payload: {
+                    token,
+                    roomCode: activeRoomRef.current?.roomCode || '',
+                    displayName:
+                      auth.currentUser.displayName ||
+                      auth.currentUser.phoneNumber ||
+                      auth.currentUser.email?.split('@')[0] ||
+                      'Player',
+                  },
+                })
+              );
+            }
+          } catch {
+            // Token refresh error will retry on next user/reconnect
+          }
         }
       };
 
@@ -1261,7 +1288,15 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             receipt?: SignedReceipt;
             receipts?: SignedReceipt[];
           };
-          if (msg.type === 'rounds:tick' && msg.payload) {
+          if (msg.type === 'pong') {
+            return;
+          } else if (msg.type === 'auth:ok') {
+            wsAuthedRef.current = true;
+            const currentRoomCode = activeRoomRef.current?.roomCode;
+            if (currentRoomCode && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'room:rejoin', payload: { roomCode: currentRoomCode } }));
+            }
+          } else if (msg.type === 'rounds:tick' && msg.payload) {
             setBackendAvailable(true);
             setColourRound(msg.payload.colourRound as PredictionRoundState);
             setNumberRound(msg.payload.numberRound as PredictionRoundState);
@@ -1331,9 +1366,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       };
 
       ws.onclose = () => {
+        wsAuthedRef.current = false;
         setWsConnected(false);
-        if (!closedByUnmount && backendAvailableRef.current !== false) {
-          reconnectTimer = setTimeout(connect, 2500);
+        if (pingTimer) {
+          clearInterval(pingTimer);
+          pingTimer = null;
+        }
+        if (!closedByUnmount) {
+          attempt += 1;
+          const delay = Math.min(10_000, 2000 * attempt);
+          reconnectTimer = setTimeout(connect, delay);
         }
       };
     };
@@ -1341,10 +1383,39 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     connect();
     return () => {
       closedByUnmount = true;
+      if (pingTimer) clearInterval(pingTimer);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       wsRef.current?.close();
     };
   }, [applyServerReceipt, showToast]);
+
+  // HTTP state sync fallback for active multiplayer rooms while WS is reconnecting
+  useEffect(() => {
+    const code = activeRoom?.roomCode;
+    if (!code || wsConnected) return;
+    let cancelled = false;
+    const pollRoom = async () => {
+      try {
+        const resp = await fetch(`/api/rooms/${encodeURIComponent(code)}/state`, { cache: 'no-store' });
+        if (!resp.ok || !isJsonResponse(resp) || cancelled) return;
+        const data = (await resp.json()) as { room?: MultiplayerRoomState };
+        if (data.room && !cancelled) {
+          setActiveRoom((prev) =>
+            !prev || data.room!.updatedAt >= prev.updatedAt ? data.room! : prev
+          );
+        }
+      } catch {
+        // ignore transient polling error
+      }
+    };
+    const timer = setInterval(() => {
+      void pollRoom();
+    }, 1800);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [activeRoom?.roomCode, wsConnected]);
 
   // HTTP /api/rounds/current Polling + Vercel/Netlify Standalone 40s Engine Fallback
   useEffect(() => {
@@ -1565,6 +1636,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           type: 'auth',
           payload: {
             token,
+            roomCode: activeRoomRef.current?.roomCode || '',
             displayName: user.displayName || user.phoneNumber || user.email?.split('@')[0] || 'Player',
           },
         })
@@ -1572,21 +1644,88 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     });
   }, [user]);
 
-  const sendWs = useCallback((type: string, payload: Record<string, unknown> = {}) => {
-    if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-      showToast('Reconnecting to game server...', 'error');
-      return;
-    }
-    wsRef.current.send(JSON.stringify({ type, payload }));
-  }, [showToast]);
+  const sendWs = useCallback(
+    (type: string, payload: Record<string, unknown> = {}) => {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+        wsRef.current.send(JSON.stringify({ type, payload }));
+        return;
+      }
+
+      if (type === 'room:matchmake') {
+        const displayName =
+          auth.currentUser?.displayName ||
+          auth.currentUser?.phoneNumber ||
+          auth.currentUser?.email?.split('@')[0] ||
+          'Player';
+        void apiFetch<{ ok: boolean; room: MultiplayerRoomState }>('/api/rooms/matchmake', {
+          method: 'POST',
+          body: JSON.stringify({ ...payload, displayName }),
+        })
+          .then((res) => {
+            if (res.room) setActiveRoom(res.room);
+          })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Unable to find match.', 'error');
+          });
+        return;
+      }
+
+      const targetCode = String(payload.roomCode || activeRoomRef.current?.roomCode || '').trim().toUpperCase();
+      if (!targetCode) {
+        showToast('Reconnecting to game server...', 'error');
+        return;
+      }
+
+      void apiFetch<{
+        ok: boolean;
+        room?: MultiplayerRoomState;
+        receipt?: SignedReceipt;
+        receipts?: SignedReceipt[];
+      }>(`/api/rooms/${encodeURIComponent(targetCode)}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ type, payload }),
+      })
+        .then((res) => {
+          if (res.room) setActiveRoom(res.room);
+          const myUid = auth.currentUser?.uid;
+          if (myUid && res.receipt && res.receipt.uid === myUid) {
+            void applyServerReceipt(res.receipt, 'multiplayer', targetCode);
+          }
+          if (myUid && Array.isArray(res.receipts)) {
+            for (const r of res.receipts) {
+              if (r.uid === myUid) {
+                void applyServerReceipt(r, 'multiplayer', targetCode);
+              }
+            }
+          }
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Action rejected by server.', 'error');
+        });
+    },
+    [apiFetch, applyServerReceipt, showToast]
+  );
 
   const leaveActiveRoom = useCallback(() => {
     const curr = activeRoomRef.current;
-    if (curr && curr.status === 'waiting' && wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'room:leave', payload: { roomCode: curr.roomCode } }));
+    if (curr && curr.status === 'waiting') {
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+        wsRef.current.send(JSON.stringify({ type: 'room:leave', payload: { roomCode: curr.roomCode } }));
+      } else if (auth.currentUser) {
+        void apiFetch<{ ok: boolean; receipt?: SignedReceipt }>(
+          `/api/rooms/${encodeURIComponent(curr.roomCode)}/leave`,
+          { method: 'POST', body: JSON.stringify({}) }
+        )
+          .then((res) => {
+            if (res.receipt) {
+              void applyServerReceipt(res.receipt, 'multiplayer', curr.roomCode);
+            }
+          })
+          .catch(() => {});
+      }
     }
     setActiveRoom(null);
-  }, []);
+  }, [apiFetch, applyServerReceipt]);
 
   const createMultiplayerRoom = useCallback(
     async ({
@@ -1607,57 +1746,79 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         showToast('Sign in first to create a multiplayer room.', 'error');
         return;
       }
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast('Live WebSocket server is required for multiplayer rooms.', 'error');
-        return;
-      }
       const cfg = gameConfigsRef.current.find((g) => g.id === gameId);
-      const isNoBot = gameId === 'chess' || gameId === 'carrom' || gameId === 'ludo' || gameId === 'pool';
       const chosenFee =
         typeof entryFee === 'number' && Number.isFinite(entryFee)
-          ? Math.max(isNoBot ? 10 : 0, Math.min(10000, Math.round(entryFee)))
+          ? Math.max(0, Math.min(10000, Math.round(entryFee)))
           : cfg?.entryFee ?? 50;
-      const effectiveFee = isFree && !isNoBot ? 0 : chosenFee;
+      const effectiveFee = isFree ? 0 : chosenFee;
       if (effectiveFee > 0) {
-        const ok = await deductEntryCoins(
-          effectiveFee,
-          gameId,
-          'game_entry',
-          `${isPrivate ? 'Private' : 'Online'} room entry (${gameId})`
-        );
-        if (!ok) return;
+        const currBal = walletRef.current?.coinBalance ?? 0;
+        if (currBal < effectiveFee) {
+          showToast('Insufficient virtual coins. Select Free room or top up your wallet.', 'error');
+          return;
+        }
       }
-      wsRef.current.send(
-        JSON.stringify({
-          type: 'room:create',
-          payload: { gameId, mode: 'multiplayer', isPrivate, maxPlayers, isFree: effectiveFee === 0, entryFee: effectiveFee },
-        })
-      );
+
+      try {
+        const displayName =
+          current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player';
+        const res = await apiFetch<{ ok: boolean; room: MultiplayerRoomState }>('/api/rooms/create', {
+          method: 'POST',
+          body: JSON.stringify({
+            gameId,
+            mode: 'multiplayer',
+            isPrivate,
+            maxPlayers,
+            isFree: effectiveFee === 0,
+            entryFee: effectiveFee,
+            displayName,
+          }),
+        });
+        if (effectiveFee > 0) {
+          const ok = await deductEntryCoins(
+            effectiveFee,
+            gameId,
+            'game_entry',
+            `${isPrivate ? 'Private' : 'Online'} room ${res.room.roomCode} (${gameId})`
+          );
+          if (!ok) {
+            void apiFetch(`/api/rooms/${encodeURIComponent(res.room.roomCode)}/leave`, {
+              method: 'POST',
+              body: JSON.stringify({}),
+            }).catch(() => {});
+            return;
+          }
+        }
+        setActiveRoom(res.room);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+          wsRef.current.send(JSON.stringify({ type: 'room:rejoin', payload: { roomCode: res.room.roomCode } }));
+        }
+        showToast(`Room ${res.room.roomCode} created! Share the code with friends.`, 'success');
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to create room code.', 'error');
+      }
     },
-    [deductEntryCoins, showToast]
+    [apiFetch, deductEntryCoins, showToast]
   );
 
   const joinMultiplayerRoomByCode = useCallback(
-    async (rawCode: string, expectedGameId: GameId) => {
+    async (rawCode: string, expectedGameId?: GameId): Promise<boolean> => {
       const current = auth.currentUser;
       if (!current) {
         showToast('Sign in first to join a room.', 'error');
-        return;
+        return false;
       }
       const code = rawCode.trim().toUpperCase();
       if (!/^[A-Z0-9_-]{4,16}$/.test(code)) {
         showToast('Enter a valid 6-character room code.', 'error');
-        return;
-      }
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast('Live WebSocket server is required to join this game room.', 'error');
-        return;
+        return false;
       }
       try {
-        const resp = await fetch(`/api/rooms/${encodeURIComponent(code)}`);
+        const resp = await fetch(`/api/rooms/${encodeURIComponent(code)}`, { cache: 'no-store' });
         if (!resp.ok || !isJsonResponse(resp)) {
-          showToast('Room code not found.', 'error');
-          return;
+          showToast('Room code not found on server. Check code or ask host to recreate.', 'error');
+          return false;
         }
         const info = (await resp.json()) as {
           gameId: GameId;
@@ -1665,27 +1826,72 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           status: string;
           playerCount: number;
           maxPlayers: number;
+          playerUids?: string[];
         };
-        if (info.gameId !== expectedGameId) {
+        if (expectedGameId && info.gameId !== expectedGameId) {
           showToast(`This room code is for ${info.gameId}, not ${expectedGameId}.`, 'error');
-          return;
+          return false;
         }
-        if (info.status !== 'waiting' || info.playerCount >= info.maxPlayers) {
-          showToast('Room is already full or active.', 'error');
-          return;
+
+        const alreadyInRoom =
+          (Array.isArray(info.playerUids) && info.playerUids.includes(current.uid)) ||
+          (activeRoomRef.current?.roomCode === code &&
+            activeRoomRef.current.players.some((p) => p.uid === current.uid));
+
+        if (!alreadyInRoom && info.entryFee > 0) {
+          const currBal = walletRef.current?.coinBalance ?? 0;
+          if (currBal < info.entryFee) {
+            showToast(`This room requires ${info.entryFee} coins to join.`, 'error');
+            return false;
+          }
         }
-        if (info.entryFee > 0) {
-          const ok = await deductEntryCoins(info.entryFee, expectedGameId, 'game_entry', `Joined room ${code}`);
-          if (!ok) return;
-        }
-        wsRef.current.send(
-          JSON.stringify({ type: 'room:join', payload: { roomCode: code, expectedGameId } })
+
+        const displayName =
+          current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player';
+        const joinRes = await apiFetch<{ ok: boolean; room: MultiplayerRoomState; rejoined?: boolean }>(
+          '/api/rooms/join',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              roomCode: code,
+              expectedGameId: expectedGameId || info.gameId,
+              displayName,
+            }),
+          }
         );
-      } catch {
-        showToast('Unable to look up room code.', 'error');
+
+        const wasAlreadySeated = Boolean(joinRes.rejoined) || alreadyInRoom;
+        if (!wasAlreadySeated && info.entryFee > 0) {
+          const ok = await deductEntryCoins(
+            info.entryFee,
+            info.gameId,
+            'game_entry',
+            `Joined room ${code}`
+          );
+          if (!ok) {
+            void apiFetch(`/api/rooms/${encodeURIComponent(code)}/leave`, {
+              method: 'POST',
+              body: JSON.stringify({}),
+            }).catch(() => {});
+            return false;
+          }
+        }
+
+        setActiveRoom(joinRes.room);
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+          wsRef.current.send(JSON.stringify({ type: 'room:rejoin', payload: { roomCode: joinRes.room.roomCode } }));
+        }
+        showToast(
+          wasAlreadySeated ? `Reconnected to room ${joinRes.room.roomCode}!` : `Joined room ${joinRes.room.roomCode}!`,
+          'success'
+        );
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to join room code.', 'error');
+        return false;
       }
     },
-    [deductEntryCoins, showToast]
+    [apiFetch, deductEntryCoins, showToast]
   );
 
   const startRoomEarly = useCallback(
@@ -1701,13 +1907,21 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         showToast('Wait for at least 2 players to join.', 'info');
         return;
       }
-      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
-        showToast('Live WebSocket server is unavailable.', 'error');
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+        wsRef.current.send(JSON.stringify({ type: 'room:start_early', payload: { roomCode } }));
         return;
       }
-      wsRef.current.send(JSON.stringify({ type: 'room:start_early', payload: { roomCode } }));
+      try {
+        const res = await apiFetch<{ ok: boolean; room: MultiplayerRoomState }>(
+          `/api/rooms/${encodeURIComponent(roomCode)}/start`,
+          { method: 'POST', body: JSON.stringify({}) }
+        );
+        if (res.room) setActiveRoom(res.room);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Unable to start match.', 'error');
+      }
     },
-    [showToast]
+    [apiFetch, showToast]
   );
 
   const resetPhoneOtpSession = useCallback(() => {

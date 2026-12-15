@@ -288,13 +288,120 @@ export interface CricketLiveMatchState {
   pollSecondsLeft: number;
 }
 
+export type FantasyRole = 'WK' | 'BAT' | 'AR' | 'BOWL';
+
 export interface FantasyPlayer {
   id: string;
   name: string;
   team: 'IND-XI' | 'AUS-XI';
-  role: 'WK' | 'BAT' | 'AR' | 'BOWL';
+  role: FantasyRole;
   credits: number;
   avgPoints: number;
+}
+
+export interface RealCricketMatchSummary {
+  eventId: string;
+  leagueId: string;
+  leagueName: string;
+  title: string;
+  teamA: string;
+  teamAAbbr: string;
+  teamAScore: string;
+  teamALogo?: string;
+  teamB: string;
+  teamBAbbr: string;
+  teamBScore: string;
+  teamBLogo?: string;
+  state: 'pre' | 'in' | 'post';
+  statusDetail: string;
+  statusSummary: string;
+  startTimeIso?: string;
+}
+
+export interface RealCricketPlayerStat {
+  id: string;
+  name: string;
+  team: string;
+  teamAbbr: string;
+  role: FantasyRole;
+  credits: number;
+  playingXI: boolean;
+  runs: number;
+  balls: number;
+  fours: number;
+  sixes: number;
+  dismissed: boolean;
+  overs: number;
+  maidens: number;
+  runsConceded: number;
+  wickets: number;
+  economyRate: number;
+  fantasyPoints: number;
+}
+
+export interface RealCricketScorecardCard {
+  headline: 'Batting' | 'Bowling';
+  teamName: string;
+  inningsNumber: string;
+  total: string;
+  extras: string;
+  rows: Array<{
+    playerId: string;
+    playerName: string;
+    primary: string;
+    secondary: string;
+    statA: string;
+    statB: string;
+    statC: string;
+  }>;
+}
+
+export interface RealCricketMatchDetail extends RealCricketMatchSummary {
+  source: 'espn_live' | 'server_fallback';
+  players: RealCricketPlayerStat[];
+  scorecards: RealCricketScorecardCard[];
+  lastUpdatedAt: number;
+}
+
+export interface FantasyH2HSquad {
+  playerIds: string[];
+  captainId: string;
+  viceCaptainId: string;
+  lockedAt: number;
+}
+
+export interface FantasyH2HLiveScore {
+  totalPoints: number;
+  breakdown: Array<{
+    id: string;
+    name: string;
+    teamAbbr: string;
+    role: FantasyRole;
+    mult: number;
+    basePoints: number;
+    totalPoints: number;
+    statLine: string;
+  }>;
+}
+
+export interface FantasyH2HState {
+  leagueId: string;
+  eventId: string;
+  matchTitle: string;
+  leagueName: string;
+  teamA: string;
+  teamAAbbr: string;
+  teamAScore: string;
+  teamB: string;
+  teamBAbbr: string;
+  teamBScore: string;
+  matchState: 'pre' | 'in' | 'post';
+  statusSummary: string;
+  squads: Record<number, FantasyH2HSquad>;
+  liveScores: Record<number, FantasyH2HLiveScore>;
+  settleVotes: number[];
+  lastUpdatedAt: number;
+  lastEvent: string;
 }
 
 export interface QuizQuestionPublic {

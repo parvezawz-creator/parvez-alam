@@ -1,8 +1,8 @@
 import { useMemo, useState } from 'react';
-import { Gamepad2, LogOut, Search, Volume2, VolumeX } from 'lucide-react';
+import { Gamepad2, KeyRound, LogOut, Search, Volume2, VolumeX } from 'lucide-react';
 import { GameArtwork } from '../components/GameArtwork.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
-import type { GameConfig } from '../shared/types.ts';
+import type { GameConfig, GameId } from '../shared/types.ts';
 
 export type LobbyCategoryFilter =
   | 'all'
@@ -17,9 +17,57 @@ interface GameLobbyViewProps {
 }
 
 export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
-  const { user, gameConfigs, logout, muted, toggleMute } = usePlatform();
+  const {
+    user,
+    gameConfigs,
+    logout,
+    muted,
+    toggleMute,
+    joinMultiplayerRoomByCode,
+    pendingInviteRoomCode,
+    openAuthModal,
+    showToast,
+  } = usePlatform();
   const [filter, setFilter] = useState<LobbyCategoryFilter>('all');
   const [query, setQuery] = useState('');
+  const [roomCodeInput, setRoomCodeInput] = useState(pendingInviteRoomCode || '');
+  const [joiningLobbyRoom, setJoiningLobbyRoom] = useState(false);
+
+  const handleLobbyJoinRoom = async () => {
+    if (joiningLobbyRoom) return;
+    if (!user) {
+      openAuthModal('google');
+      showToast('Sign in first to join a friend room.', 'error');
+      return;
+    }
+    const cleanCode = roomCodeInput.trim().toUpperCase();
+    if (!/^[A-Z0-9_-]{4,16}$/.test(cleanCode)) {
+      showToast('Enter a valid 6-character room code.', 'error');
+      return;
+    }
+    setJoiningLobbyRoom(true);
+    try {
+      const resp = await fetch(`/api/rooms/${encodeURIComponent(cleanCode)}`, { cache: 'no-store' });
+      if (!resp.ok) {
+        showToast('Room code not found on server. Ask friend to create a fresh code.', 'error');
+        return;
+      }
+      const info = (await resp.json()) as { gameId?: GameId };
+      const targetGame = gameConfigs.find((g) => g.id === info.gameId && g.enabled);
+      if (!targetGame) {
+        showToast('Game for this room code is unavailable.', 'error');
+        return;
+      }
+      const joined = await joinMultiplayerRoomByCode(cleanCode, targetGame.id);
+      if (joined) {
+        onLaunchGame(targetGame);
+      }
+    } catch {
+      showToast('Unable to check room code on server.', 'error');
+    } finally {
+      setJoiningLobbyRoom(false);
+    }
+  };
 
   const filteredGames = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -61,11 +109,35 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
             All DHOOM Games
           </h1>
           <p className="mt-1.5 max-w-2xl text-xs leading-relaxed text-slate-300 sm:text-sm">
-            Play real user-vs-user Chess, Carrom, Ludo, and 8 Ball Pool coin rooms with shareable room codes, plus Colour Prediction, Andar Bahar, Cricket, Football, Quiz, and Arcade arenas.
+            Play Chess, Carrom, Ludo (2P–4P), and 8 Ball Pool vs AI Bot (Free), Offline Pass &amp; Play, or Online Room Codes, plus Fantasy Cricket H2H, Colour Prediction, Andar Bahar, Football, Quiz, and Arcade.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="flex items-center gap-1.5 rounded-lg border border-amber-400/35 bg-[#05120c] p-1">
+            <KeyRound className="ml-2 h-3.5 w-3.5 text-amber-300" />
+            <input
+              type="text"
+              value={roomCodeInput}
+              onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void handleLobbyJoinRoom();
+              }}
+              placeholder="Room code..."
+              maxLength={8}
+              aria-label="Friend room code"
+              className="w-28 bg-transparent px-1.5 py-1 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={joiningLobbyRoom}
+              onClick={() => void handleLobbyJoinRoom()}
+              className="whitespace-nowrap shrink-0 rounded-md bg-amber-400 px-2.5 py-1 font-semibold text-slate-950 hover:bg-amber-300 disabled:opacity-60"
+            >
+              {joiningLobbyRoom ? 'Joining...' : 'Join Code'}
+            </button>
+          </div>
+
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
             <input
@@ -74,7 +146,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search games..."
               aria-label="Search games in lobby"
-              className="w-48 rounded-lg border border-emerald-800/60 bg-[#05120c] py-2 pr-3 pl-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none sm:w-56"
+              className="w-44 rounded-lg border border-emerald-800/60 bg-[#05120c] py-2 pr-3 pl-9 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none sm:w-52"
             />
           </div>
 

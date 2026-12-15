@@ -28,6 +28,16 @@ import {
   verifyReceipt,
 } from '../src/server/gameEngine.ts';
 import { buildDirectoryZipBuffer } from '../src/server/zipBuilder.ts';
+import { applyChessMove, createInitialChessState } from '../src/shared/chessEngine.ts';
+import { createInitialLudoState, moveLudoToken, rollLudoDice } from '../src/shared/ludoEngine.ts';
+import { createInitialCarromState, executeCarromShot } from '../src/shared/carromEngine.ts';
+import { createInitialPoolState, executePoolShot } from '../src/shared/poolEngine.ts';
+import {
+  pickCarromBotShot,
+  pickChessBotMove,
+  pickLudoBotToken,
+  pickPoolBotShot,
+} from '../src/shared/gameBots.ts';
 
 describe('DHOOM Server-Authoritative Engine', () => {
   it('Includes chess, ludo, carrom, and pool in active multiplayer game catalog (14 modules)', () => {
@@ -614,12 +624,12 @@ describe('DHOOM Server-Authoritative Engine', () => {
     expect(paidWd.request?.utrNumber).toBe('987654321098');
   });
 
-  it('Enforces zero bots and coin-only rooms for Chess, Carrom, Ludo, and 8 Ball Pool with waiting room refunds', () => {
+  it('Supports Free (0-coin) and Coin online rooms without server matchmaking bots plus waiting room refunds', () => {
     for (const id of ['chess', 'carrom', 'ludo', 'pool'] as const) {
       const room = gameEngine.createRoom(id, `host_${id}`, 'Host User', 'practice', true, 2, 0);
       expect(room.mode).toBe('multiplayer');
       expect(room.status).toBe('waiting');
-      expect(room.entryFee).toBeGreaterThanOrEqual(10);
+      expect(room.entryFee).toBe(0);
       expect(room.players.some((p) => p.uid === 'server_ai_bot')).toBe(false);
     }
 
@@ -696,6 +706,156 @@ describe('DHOOM Server-Authoritative Engine', () => {
     const pState = breakRes.room?.gameState as { shotCount: number; lastShot: { preBalls: unknown[] } | null };
     expect(pState.shotCount).toBe(1);
     expect(pState.lastShot?.preBalls).toHaveLength(16);
+  });
+
+  it('Executes valid free AI Bot moves for Chess, 4P Ludo, Carrom, and 8 Ball Pool', () => {
+    // 1. Chess Bot plays Black response legally
+    const c0 = createInitialChessState();
+    const afterWhite = applyChessMove(c0, 0, [6, 4], [4, 4]);
+    expect(afterWhite.ok).toBe(true);
+    const botChess = pickChessBotMove(afterWhite.state!);
+    expect(botChess).not.toBeNull();
+    const afterBotChess = applyChessMove(afterWhite.state!, 1, botChess!.from, botChess!.to, botChess!.promotion);
+    expect(afterBotChess.ok).toBe(true);
+
+    // 2. Ludo Bot picks movable token on 4P board after rolling a 6
+    const l0 = createInitialLudoState(4);
+    expect(l0.playerColors).toHaveLength(4);
+    const rolledSix = rollLudoDice(l0, 0, 4, () => 6);
+    expect(rolledSix.ok).toBe(true);
+    expect(rolledSix.state?.phase).toBe('await_move');
+    const chosenToken = pickLudoBotToken(rolledSix.state!);
+    expect(chosenToken).not.toBeNull();
+    const movedLudo = moveLudoToken(rolledSix.state!, 0, chosenToken!);
+    expect(movedLudo.ok).toBe(true);
+
+    // 3. Carrom Bot computes valid baseline strikerX & executes shot
+    const ca0 = createInitialCarromState();
+    const carromBotShot = pickCarromBotShot(ca0, 1);
+    const caBreak = executeCarromShot(ca0, 0, 300, -Math.PI / 2, 0.8, 'cb_1');
+    expect(caBreak.ok).toBe(true);
+    if (caBreak.state!.turnSeat === 1) {
+      const caBotShot = pickCarromBotShot(caBreak.state!, 1);
+      const caBotRes = executeCarromShot(caBreak.state!, 1, caBotShot.strikerX, caBotShot.angle, caBotShot.power, 'cb_2');
+      expect(caBotRes.ok).toBe(true);
+    } else {
+      expect(carromBotShot.power).toBeGreaterThan(0);
+    }
+
+    // 4. Pool Bot breaks or follows up with valid shot
+    const po0 = createInitialPoolState();
+    const botBreak = pickPoolBotShot(po0, 0);
+    const poRes = executePoolShot(po0, 0, botBreak.angle, botBreak.power, 'pb_1', botBreak.cuePos);
+    expect(poRes.ok).toBe(true);
+    const followShot = pickPoolBotShot(poRes.state!, poRes.state!.turnSeat);
+    const poFollow = executePoolShot(
+      poRes.state!,
+      poRes.state!.turnSeat,
+      followShot.angle,
+      followShot.power,
+      'pb_2',
+      followShot.cuePos
+    );
+    expect(poFollow.ok).toBe(true);
+  });
+
+  it('Computes Dream11 fantasy points, enforces 11-player rules, and settles 2P Head-to-Head rooms on live & finished cricket matches', async () => {
+    const {
+      computeDream11PlayerPoints,
+      pickBalancedFantasyXI,
+      validateFantasySquad,
+    } = await import('../src/shared/fantasyCricket.ts');
+
+    // 1. Dream11 scoring math check (Playing XI +4, runs, 4s, 6s, century +16, SR>=170 +6, 2W +50, maiden +12, econ=6.0 +2)
+    const starBatterPts = computeDream11PlayerPoints({
+      role: 'AR',
+      playingXI: true,
+      runs: 102,
+      balls: 54,
+      fours: 10,
+      sixes: 5,
+      dismissed: false,
+      overs: 4,
+      maidens: 1,
+      wickets: 2,
+      economyRate: 6.0,
+    });
+    expect(starBatterPts).toBe(212);
+
+    // 2. Auto-pick & validate against a realistic 22-player match pool
+    const rawPlayers = [
+      { id: 'mi_wk', name: 'Ishan Kishan', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'WK' as const, credits: 9.0, playingXI: true, runs: 42, balls: 24, fours: 5, sixes: 2, dismissed: false, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'mi_b1', name: 'Rohit Sharma', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BAT' as const, credits: 9.5, playingXI: true, runs: 68, balls: 35, fours: 7, sixes: 4, dismissed: true, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'mi_b2', name: 'Suryakumar Yadav', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BAT' as const, credits: 9.5, playingXI: true, runs: 54, balls: 26, fours: 4, sixes: 4, dismissed: false, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'mi_b3', name: 'Tilak Varma', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BAT' as const, credits: 8.5, playingXI: true, runs: 18, balls: 14, fours: 2, sixes: 0, dismissed: true, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'mi_ar1', name: 'Hardik Pandya', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'AR' as const, credits: 9.0, playingXI: true, runs: 22, balls: 12, fours: 1, sixes: 2, dismissed: false, overs: 4, maidens: 0, runsConceded: 28, wickets: 2, economyRate: 7.0 },
+      { id: 'mi_ar2', name: 'Mitchell Santner', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'AR' as const, credits: 8.0, playingXI: true, runs: 4, balls: 4, fours: 0, sixes: 0, dismissed: false, overs: 4, maidens: 0, runsConceded: 24, wickets: 1, economyRate: 6.0 },
+      { id: 'mi_bw1', name: 'Jasprit Bumrah', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BOWL' as const, credits: 9.5, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 4, maidens: 1, runsConceded: 19, wickets: 3, economyRate: 4.75 },
+      { id: 'mi_bw2', name: 'Trent Boult', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BOWL' as const, credits: 8.5, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 4, maidens: 0, runsConceded: 31, wickets: 2, economyRate: 7.75 },
+      { id: 'mi_bw3', name: 'Deepak Chahar', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BOWL' as const, credits: 7.5, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 3, maidens: 0, runsConceded: 25, wickets: 1, economyRate: 8.33 },
+      { id: 'mi_b4', name: 'Naman Dhir', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BAT' as const, credits: 7.5, playingXI: true, runs: 10, balls: 8, fours: 1, sixes: 0, dismissed: false, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'mi_bw4', name: 'Ashwani Kumar', team: 'Mumbai Indians', teamAbbr: 'MI', role: 'BOWL' as const, credits: 7.0, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 2, maidens: 0, runsConceded: 18, wickets: 0, economyRate: 9.0 },
+
+      { id: 'rcb_wk', name: 'Phil Salt', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'WK' as const, credits: 9.0, playingXI: true, runs: 36, balls: 18, fours: 4, sixes: 2, dismissed: true, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'rcb_b1', name: 'Virat Kohli', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BAT' as const, credits: 10.0, playingXI: true, runs: 75, balls: 48, fours: 8, sixes: 2, dismissed: false, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'rcb_b2', name: 'Rajat Patidar', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BAT' as const, credits: 8.5, playingXI: true, runs: 28, balls: 16, fours: 2, sixes: 2, dismissed: true, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'rcb_b3', name: 'Devdutt Padikkal', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BAT' as const, credits: 8.0, playingXI: true, runs: 12, balls: 11, fours: 1, sixes: 0, dismissed: true, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+      { id: 'rcb_ar1', name: 'Krunal Pandya', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'AR' as const, credits: 8.5, playingXI: true, runs: 15, balls: 10, fours: 2, sixes: 0, dismissed: false, overs: 4, maidens: 0, runsConceded: 29, wickets: 1, economyRate: 7.25 },
+      { id: 'rcb_ar2', name: 'Liam Livingstone', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'AR' as const, credits: 8.5, playingXI: true, runs: 9, balls: 6, fours: 0, sixes: 1, dismissed: true, overs: 1, maidens: 0, runsConceded: 12, wickets: 0, economyRate: 12.0 },
+      { id: 'rcb_bw1', name: 'Josh Hazlewood', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BOWL' as const, credits: 9.0, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 4, maidens: 0, runsConceded: 26, wickets: 2, economyRate: 6.5 },
+      { id: 'rcb_bw2', name: 'Bhuvneshwar Kumar', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BOWL' as const, credits: 8.5, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 4, maidens: 0, runsConceded: 34, wickets: 1, economyRate: 8.5 },
+      { id: 'rcb_bw3', name: 'Yash Dayal', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BOWL' as const, credits: 7.5, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 3.2, maidens: 0, runsConceded: 32, wickets: 1, economyRate: 9.6 },
+      { id: 'rcb_bw4', name: 'Suyash Sharma', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'BOWL' as const, credits: 7.0, playingXI: true, runs: 0, balls: 0, fours: 0, sixes: 0, dismissed: false, overs: 3, maidens: 0, runsConceded: 27, wickets: 0, economyRate: 9.0 },
+      { id: 'rcb_b4', name: 'Jitesh Sharma', team: 'Royal Challengers', teamAbbr: 'RCB', role: 'WK' as const, credits: 7.5, playingXI: true, runs: 14, balls: 7, fours: 1, sixes: 1, dismissed: false, overs: 0, maidens: 0, runsConceded: 0, wickets: 0, economyRate: 0 },
+    ];
+
+    const sampleMatch = {
+      eventId: 'esp_test_999',
+      leagueId: '8048',
+      leagueName: 'IPL Live Test',
+      title: 'Mumbai Indians vs Royal Challengers',
+      teamA: 'Mumbai Indians',
+      teamAAbbr: 'MI',
+      teamAScore: '184/4 (18.2 ov)',
+      teamB: 'Royal Challengers',
+      teamBAbbr: 'RCB',
+      teamBScore: '162/5 (19.0 ov)',
+      state: 'in' as const,
+      statusDetail: 'MI 184/4 vs RCB 162/5',
+      statusSummary: 'Live - Mumbai Indians batting',
+      source: 'espn_live' as const,
+      lastUpdatedAt: Date.now(),
+      scorecards: [],
+      players: rawPlayers.map((p) => ({ ...p, fantasyPoints: computeDream11PlayerPoints(p) })),
+    };
+
+    const pickA = pickBalancedFantasyXI(sampleMatch.players, 0);
+    const pickB = pickBalancedFantasyXI(sampleMatch.players, 7);
+    expect(pickA).not.toBeNull();
+    expect(pickB).not.toBeNull();
+    expect(validateFantasySquad(pickA!.playerIds, pickA!.captainId, pickA!.viceCaptainId, sampleMatch.players).ok).toBe(true);
+
+    // 3. 2P Head-to-Head room locks two squads, updates live scores, and settles via mutual Live Score vote
+    const h2hRoom = gameEngine.createRoom('fantasy_cricket', 'fc_p1', 'Player A', 'multiplayer', true, 2, 100);
+    gameEngine.joinRoom(h2hRoom.roomCode, 'fc_p2', 'Player B', 'fantasy_cricket');
+    expect(h2hRoom.status).toBe('active');
+    expect(h2hRoom.potCoins).toBe(200);
+
+    const lockA = gameEngine.lockFantasyRoomSquad(h2hRoom.roomCode, 'fc_p1', sampleMatch, pickA!.playerIds, pickA!.captainId, pickA!.viceCaptainId);
+    expect(lockA.error).toBeUndefined();
+    const lockB = gameEngine.lockFantasyRoomSquad(h2hRoom.roomCode, 'fc_p2', sampleMatch, pickB!.playerIds, pickB!.captainId, pickB!.viceCaptainId);
+    expect(lockB.error).toBeUndefined();
+
+    // First vote keeps room active waiting for opponent; second vote settles on live scores
+    const vote1 = gameEngine.voteFantasyLiveSettle(h2hRoom.roomCode, 'fc_p1', sampleMatch);
+    expect(vote1.error).toBeUndefined();
+    expect(vote1.room?.status).toBe('active');
+
+    const vote2 = gameEngine.voteFantasyLiveSettle(h2hRoom.roomCode, 'fc_p2', sampleMatch);
+    expect(vote2.error).toBeUndefined();
+    expect(vote2.room?.status).toBe('completed');
+    expect(vote2.receipts && vote2.receipts.length).toBeGreaterThanOrEqual(1);
+    expect(verifyReceipt(vote2.receipts![0])).toBe(true);
   });
 });
 

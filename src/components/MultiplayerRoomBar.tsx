@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Copy, Check, Users, Swords, KeyRound, Play, LogOut, Share2, Link2, RefreshCw } from 'lucide-react';
+import { Copy, Check, Users, Swords, KeyRound, Play, LogOut, Share2, Link2, RefreshCw, MessageCircle } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext.tsx';
 import type { GameId } from '../shared/types.ts';
 
@@ -58,6 +58,7 @@ export function MultiplayerRoomBar({
   const [selectedPlayerCount, setSelectedPlayerCount] = useState<number>(playerCount);
   const [openRooms, setOpenRooms] = useState<OpenRoomSummary[]>([]);
   const [loadingOpen, setLoadingOpen] = useState(false);
+  const [roomBusy, setRoomBusy] = useState<'create' | 'join' | 'matchmake' | null>(null);
 
   useEffect(() => {
     if (pendingInviteRoomCode) {
@@ -67,7 +68,10 @@ export function MultiplayerRoomBar({
 
   const effectiveEntryFee = stakeOptions && stakeOptions.length > 0 ? selectedStake : entryFee;
   const hasEnoughCoins = (wallet?.coinBalance ?? 0) >= effectiveEntryFee;
-  const useFreeRoom = !requireCoins && (roomStakeMode === 'free' || (roomStakeMode === 'auto' && !hasEnoughCoins));
+  const stakeIncludesZero = Boolean(stakeOptions?.includes(0));
+  const useFreeRoom =
+    effectiveEntryFee === 0 ||
+    (!requireCoins && !stakeIncludesZero && (roomStakeMode === 'free' || (roomStakeMode === 'auto' && !hasEnoughCoins)));
   const isThisGameRoom = Boolean(activeRoom && activeRoom.gameId === gameId);
 
   const fetchOpenRooms = async () => {
@@ -95,62 +99,86 @@ export function MultiplayerRoomBar({
   }, [gameId, isThisGameRoom]);
 
   const handleMatchmake = async () => {
+    if (roomBusy) return;
     if (!user) {
-      openAuthModal('phone');
-      showToast('Sign in to play online with Coins.', 'error');
+      openAuthModal('google');
+      showToast('Sign in to play online.', 'error');
       return;
     }
-    if (!wsConnected) {
-      showToast('Live multiplayer server is connecting. Please wait a second.', 'info');
-      return;
+    setRoomBusy('matchmake');
+    try {
+      if (effectiveEntryFee > 0) {
+        const ok = await deductEntryCoins(
+          effectiveEntryFee,
+          gameId,
+          'game_entry',
+          `Matchmaking entry (${gameId})`
+        );
+        if (!ok) return;
+      }
+      sendWs('room:matchmake', {
+        gameId,
+        maxPlayers: selectedPlayerCount,
+        entryFee: effectiveEntryFee,
+      });
+    } finally {
+      setRoomBusy(null);
     }
-    const ok = await deductEntryCoins(
-      effectiveEntryFee,
-      gameId,
-      'game_entry',
-      `Matchmaking entry (${gameId})`
-    );
-    if (!ok) return;
-    sendWs('room:matchmake', {
-      gameId,
-      maxPlayers: selectedPlayerCount,
-      entryFee: effectiveEntryFee,
-    });
   };
 
   const handlePrivateCreate = async () => {
+    if (roomBusy) return;
     if (!user) {
-      openAuthModal('phone');
+      openAuthModal('google');
       showToast('Sign in to create a room code.', 'error');
       return;
     }
-    await createMultiplayerRoom({
-      gameId,
-      isPrivate: true,
-      maxPlayers: selectedPlayerCount,
-      isFree: useFreeRoom,
-      entryFee: useFreeRoom ? 0 : effectiveEntryFee,
-    });
+    setRoomBusy('create');
+    try {
+      await createMultiplayerRoom({
+        gameId,
+        isPrivate: true,
+        maxPlayers: selectedPlayerCount,
+        isFree: useFreeRoom,
+        entryFee: useFreeRoom ? 0 : effectiveEntryFee,
+      });
+    } finally {
+      setRoomBusy(null);
+    }
   };
 
   const handleJoinRoom = async (codeOverride?: string) => {
+    if (roomBusy) return;
     if (!user) {
-      openAuthModal('phone');
+      openAuthModal('google');
       showToast('Sign in to join this room.', 'error');
       return;
     }
     const target = (codeOverride ?? joinCode).trim().toUpperCase();
-    await joinMultiplayerRoomByCode(target, gameId);
-    if (pendingInviteRoomCode) clearPendingInviteRoomCode();
+    setRoomBusy('join');
+    try {
+      const joined = await joinMultiplayerRoomByCode(target, gameId);
+      if (joined && pendingInviteRoomCode) clearPendingInviteRoomCode();
+    } finally {
+      setRoomBusy(null);
+    }
   };
 
   const getInviteUrl = (code: string) => {
     if (typeof window === 'undefined') return code;
-    const url = new URL(window.location.href);
+    const url = new URL(window.location.origin + window.location.pathname);
     url.searchParams.set('game', gameId);
     url.searchParams.set('room', code);
     return url.toString();
   };
+
+  const getShareMessage = (code: string, fee: number) => {
+    const link = getInviteUrl(code);
+    return `Join my DHOOM match! Game: ${gameId.toUpperCase()} | Room Code: ${code} | Entry: ${fee === 0 ? 'Free' : `${fee} Coins`}\n${link}`;
+  };
+
+  const getWhatsAppShareHref = (code: string, fee: number) =>
+    `https://wa.me/?text=${encodeURIComponent(getShareMessage(code, fee))}`;
 
   const copyCode = () => {
     if (!activeRoom) return;
@@ -172,7 +200,7 @@ export function MultiplayerRoomBar({
   const shareInvite = async () => {
     if (!activeRoom) return;
     const link = getInviteUrl(activeRoom.roomCode);
-    const text = `Join my DHOOM match! Game: ${gameId.toUpperCase()} | Room Code: ${activeRoom.roomCode} | Entry: ${activeRoom.entryFee} Coins\n${link}`;
+    const text = getShareMessage(activeRoom.roomCode, activeRoom.entryFee);
     if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
       try {
         await navigator.share({
@@ -213,7 +241,7 @@ export function MultiplayerRoomBar({
                       : 'border border-emerald-800/60 bg-[#05120c] text-slate-300 hover:border-amber-400/50'
                   }`}
                 >
-                  {amt} Coins
+                  {amt === 0 ? 'Free' : `${amt} Coins`}
                 </button>
               ))}
             </div>
@@ -245,23 +273,29 @@ export function MultiplayerRoomBar({
         <div className="flex flex-wrap items-center gap-2.5">
           <button
             type="button"
+            disabled={roomBusy !== null}
             onClick={handleMatchmake}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400"
+            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-semibold text-slate-950 transition-colors hover:bg-emerald-400 disabled:opacity-60"
           >
             <Swords className="h-3.5 w-3.5" />
-            Find Online {selectedPlayerCount}P ({effectiveEntryFee} Coins)
+            {roomBusy === 'matchmake'
+              ? 'Finding Match...'
+              : `Find Online ${selectedPlayerCount}P (${effectiveEntryFee === 0 ? 'Free' : `${effectiveEntryFee} Coins`})`}
           </button>
 
           <button
             type="button"
+            disabled={roomBusy !== null}
             onClick={handlePrivateCreate}
-            className="inline-flex items-center gap-2 whitespace-nowrap rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+            className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:opacity-60"
           >
             <KeyRound className="h-3.5 w-3.5" />
-            Create Room Code ({useFreeRoom ? 'Free' : `${effectiveEntryFee} Coins`})
+            {roomBusy === 'create'
+              ? 'Creating Room...'
+              : `Create Room Code (${useFreeRoom ? 'Free' : `${effectiveEntryFee} Coins`})`}
           </button>
 
-          {!requireCoins && entryFee > 0 && (
+          {!requireCoins && !stakeIncludesZero && entryFee > 0 && (
             <div className="flex items-center rounded-lg border border-emerald-800/60 bg-[#05120c] p-0.5 text-[11px] font-semibold">
               <button
                 type="button"
@@ -312,18 +346,44 @@ export function MultiplayerRoomBar({
           />
           <button
             type="button"
+            disabled={roomBusy !== null}
             onClick={() => void handleJoinRoom()}
-            className="whitespace-nowrap rounded-lg border border-amber-400/50 bg-amber-400/15 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-400/25"
+            className="whitespace-nowrap shrink-0 rounded-lg border border-amber-400/50 bg-amber-400/15 px-3.5 py-2 text-xs font-semibold text-amber-200 hover:bg-amber-400/25 disabled:opacity-60"
           >
-            Join Room
+            {roomBusy === 'join' ? 'Joining...' : 'Join Room'}
           </button>
         </div>
       </div>
 
+      {!isThisGameRoom && pendingInviteRoomCode && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs">
+          <span className="text-emerald-100">
+            Room Invite Detected: <strong className="font-mono text-amber-300">{pendingInviteRoomCode}</strong>
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={roomBusy !== null}
+              onClick={() => void handleJoinRoom(pendingInviteRoomCode)}
+              className="whitespace-nowrap shrink-0 rounded-md bg-emerald-500 px-3 py-1 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
+            >
+              Join Invited Room
+            </button>
+            <button
+              type="button"
+              onClick={clearPendingInviteRoomCode}
+              className="text-slate-400 hover:text-white"
+            >
+              Dismiss
+            </button>
+          </div>
+        </div>
+      )}
+
       {!isThisGameRoom && openRooms.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-900/60 pt-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium text-emerald-300">Open Coin Tables:</span>
+            <span className="font-medium text-emerald-300">Open Tables:</span>
             {openRooms.slice(0, 4).map((r) => (
               <button
                 key={r.roomCode}
@@ -335,7 +395,7 @@ export function MultiplayerRoomBar({
                 <span aria-hidden="true">·</span>
                 <span>{r.playerCount}/{r.maxPlayers}P</span>
                 <span aria-hidden="true">·</span>
-                <span className="text-emerald-400">{r.entryFee} Coins</span>
+                <span className="text-emerald-400">{r.entryFee === 0 ? 'Free' : `${r.entryFee} Coins`}</span>
               </button>
             ))}
           </div>
@@ -376,11 +436,23 @@ export function MultiplayerRoomBar({
             <button
               type="button"
               onClick={() => void shareInvite()}
-              className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-200 hover:bg-emerald-500/25"
+              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 font-semibold text-emerald-200 hover:bg-emerald-500/25"
             >
               <Share2 className="h-3.5 w-3.5" />
               Send Code
             </button>
+            <a
+              href={getWhatsAppShareHref(activeRoom.roomCode, activeRoom.entryFee)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-md border border-emerald-500/50 bg-emerald-500 px-2.5 py-1 font-semibold text-slate-950 hover:bg-emerald-400"
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              WhatsApp
+            </a>
+            {!wsConnected && (
+              <span className="font-mono text-[11px] text-amber-300">Auto-Syncing</span>
+            )}
             <span aria-hidden="true">·</span>
             <span>
               {activeRoom.status === 'waiting'

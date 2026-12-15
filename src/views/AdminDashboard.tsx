@@ -10,6 +10,7 @@ import {
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
 } from 'firebase/firestore';
 import {
   Activity,
@@ -44,6 +45,7 @@ import type {
   GameId,
   MultiplayerRoomState,
   PaymentRequest,
+  PublicProfile,
   SecurityLogItem,
   SupportTicket,
   SupportTicketStatus,
@@ -80,6 +82,7 @@ export function AdminDashboard() {
     apkStatus,
     hasFirebaseAdmin,
     gameConfigs,
+    leaderboard,
     tournaments,
     apiFetch,
     showToast,
@@ -96,6 +99,7 @@ export function AdminDashboard() {
   const [tab, setTab] = useState<AdminTab>('analytics');
   const [usersList, setUsersList] = useState<UserPrivate[]>([]);
   const [walletsMap, setWalletsMap] = useState<Record<string, VirtualWallet>>({});
+  const [adminRanks, setAdminRanks] = useState<PublicProfile[]>([]);
   const [securityLogs, setSecurityLogs] = useState<SecurityLogItem[]>([]);
   const [supportTickets, setSupportTickets] = useState<SupportTicket[]>([]);
   const [ticketDrafts, setTicketDrafts] = useState<Record<string, { status: SupportTicketStatus; reply: string }>>({});
@@ -184,13 +188,14 @@ export function AdminDashboard() {
 
     if (user && hasFirebaseAdmin) {
       try {
-        const [usersSnap, walletsSnap, secSnap, tktSnap, upiSnap, paySnap] = await Promise.all([
+        const [usersSnap, walletsSnap, secSnap, tktSnap, upiSnap, paySnap, pubSnap] = await Promise.all([
           getDocs(query(collection(db, 'users'), limit(50))),
           getDocs(query(collection(db, 'wallets'), limit(50))),
           getDocs(query(collection(db, 'securityLogs'), orderBy('createdAt', 'desc'), limit(40))),
           getDocs(query(collection(db, 'supportTickets'), orderBy('createdAt', 'desc'), limit(40))),
           getDoc(doc(db, 'platformSettings', 'upiConfig')),
           getDocs(query(collection(db, 'paymentRequests'), orderBy('createdAt', 'desc'), limit(60))),
+          getDocs(query(collection(db, 'publicProfiles'), where('gamesPlayed', '>=', 0), orderBy('gamesPlayed', 'desc'), limit(50))),
         ]);
         const loadedUsers = usersSnap.docs.map((d) => d.data() as UserPrivate);
         setUsersList(loadedUsers);
@@ -201,6 +206,9 @@ export function AdminDashboard() {
           wMap[d.id] = d.data() as VirtualWallet;
         });
         setWalletsMap(wMap);
+        const loadedRanks = pubSnap.docs.map((d) => d.data() as PublicProfile);
+        loadedRanks.sort((a, b) => b.rankPoints - a.rankPoints);
+        setAdminRanks(loadedRanks);
         fsLogs = secSnap.docs.map((d) => d.data() as SecurityLogItem);
         fsTickets = tktSnap.docs.map((d) => d.data() as SupportTicket);
         fsPayments = paySnap.docs.map((d) => d.data() as PaymentRequest);
@@ -1646,61 +1654,126 @@ export function AdminDashboard() {
           </div>
         )}
 
-        {tab === 'users' && (
-          <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
-            <h3 className="font-display text-base font-semibold text-white">User & RBAC Role Management</h3>
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="border-b border-emerald-900/60 text-slate-400">
-                    <th className="py-2 pr-3">Player</th>
-                    <th className="py-2 pr-3">Email</th>
-                    <th className="py-2 pr-3">Wallet</th>
-                    <th className="py-2 pr-3">Role</th>
-                    <th className="py-2 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800/70">
-                  {usersList.map((u) => (
-                    <tr key={u.uid}>
-                      <td className="py-2.5 pr-3 font-medium text-white">{u.displayName}</td>
-                      <td className="py-2.5 pr-3 text-slate-400">{u.email}</td>
-                      <td className="py-2.5 pr-3 font-mono text-amber-300">
-                        {(walletsMap[u.uid]?.coinBalance ?? 0).toLocaleString()}
-                      </td>
-                      <td className="py-2.5 pr-3">
-                        <select
-                          value={u.role}
-                          onChange={(e) => handleRoleUpdate(u, e.target.value as AdminRole)}
-                          className="rounded border border-emerald-800/60 bg-[#05120c] px-2 py-1 text-xs text-slate-200"
-                        >
-                          <option value="player">player</option>
-                          <option value="moderator">moderator</option>
-                          <option value="finance_admin">finance_admin</option>
-                          <option value="tournament_admin">tournament_admin</option>
-                          <option value="super_admin">super_admin</option>
-                        </select>
-                      </td>
-                      <td className="py-2.5 text-right">
-                        <button
-                          type="button"
-                          onClick={() => handleToggleSuspend(u)}
-                          className={`rounded px-2.5 py-1 font-medium ${
-                            u.status === 'active'
-                              ? 'bg-emerald-500/15 text-emerald-300'
-                              : 'bg-rose-500/15 text-rose-300'
-                          }`}
-                        >
-                          {u.status}
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+        {tab === 'users' && (() => {
+          const rankedProfiles = adminRanks.length > 0 ? adminRanks : leaderboard;
+          const rankMap = new Map<string, { rank: number; profile: PublicProfile }>();
+          rankedProfiles.forEach((p, idx) => {
+            rankMap.set(p.uid, { rank: idx + 1, profile: p });
+          });
+
+          return (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-semibold text-white">User &amp; RBAC Role Management</h3>
+                  <span className="rounded border border-amber-400/40 bg-amber-400/10 px-2 py-0.5 font-mono text-[10px] font-semibold uppercase text-amber-300">
+                    Rank Visible to Admin Only
+                  </span>
+                </div>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-emerald-900/60 text-slate-400">
+                        <th className="py-2 pr-3">Rank</th>
+                        <th className="py-2 pr-3">Player</th>
+                        <th className="py-2 pr-3">Email</th>
+                        <th className="py-2 pr-3">Points</th>
+                        <th className="py-2 pr-3">Wallet</th>
+                        <th className="py-2 pr-3">Role</th>
+                        <th className="py-2 text-right">Status</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {usersList.map((u) => {
+                        const rankInfo = rankMap.get(u.uid);
+                        return (
+                          <tr key={u.uid}>
+                            <td className="py-2.5 pr-3 font-mono font-bold text-amber-300">
+                              {rankInfo ? `#${rankInfo.rank}` : '—'}
+                            </td>
+                            <td className="py-2.5 pr-3 font-medium text-white">{u.displayName}</td>
+                            <td className="py-2.5 pr-3 text-slate-400">{u.email}</td>
+                            <td className="py-2.5 pr-3 font-mono text-emerald-300">
+                              {rankInfo ? `${rankInfo.profile.rankPoints} pts` : '—'}
+                            </td>
+                            <td className="py-2.5 pr-3 font-mono text-amber-300">
+                              {(walletsMap[u.uid]?.coinBalance ?? 0).toLocaleString()}
+                            </td>
+                            <td className="py-2.5 pr-3">
+                              <select
+                                value={u.role}
+                                onChange={(e) => handleRoleUpdate(u, e.target.value as AdminRole)}
+                                className="rounded border border-emerald-800/60 bg-[#05120c] px-2 py-1 text-xs text-slate-200"
+                              >
+                                <option value="player">player</option>
+                                <option value="moderator">moderator</option>
+                                <option value="finance_admin">finance_admin</option>
+                                <option value="tournament_admin">tournament_admin</option>
+                                <option value="super_admin">super_admin</option>
+                              </select>
+                            </td>
+                            <td className="py-2.5 text-right">
+                              <button
+                                type="button"
+                                onClick={() => handleToggleSuspend(u)}
+                                className={`rounded px-2.5 py-1 font-medium ${
+                                  u.status === 'active'
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                {u.status}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-display text-base font-semibold text-white">Global Player Rank Standings (Admin Only)</h3>
+                  <span className="text-xs text-slate-400">{rankedProfiles.length} ranked accounts</span>
+                </div>
+                <div className="mt-4 overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-emerald-900/60 text-slate-400">
+                        <th className="py-2 pr-3">Rank</th>
+                        <th className="py-2 pr-3">Player</th>
+                        <th className="py-2 pr-3 text-right">Wins</th>
+                        <th className="py-2 pr-3 text-right">Matches</th>
+                        <th className="py-2 text-right">Rank Points</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {rankedProfiles.length === 0 ? (
+                        <tr>
+                          <td colSpan={5} className="py-5 text-center text-slate-500">
+                            No ranked player records available yet.
+                          </td>
+                        </tr>
+                      ) : (
+                        rankedProfiles.map((p, idx) => (
+                          <tr key={p.uid} className="hover:bg-emerald-950/40">
+                            <td className="py-2.5 pr-3 font-mono font-bold text-amber-300">#{idx + 1}</td>
+                            <td className="py-2.5 pr-3 font-medium text-white">{p.displayName}</td>
+                            <td className="py-2.5 pr-3 text-right font-mono text-emerald-400">{p.wins}</td>
+                            <td className="py-2.5 pr-3 text-right font-mono text-slate-300">{p.gamesPlayed}</td>
+                            <td className="py-2.5 text-right font-mono font-semibold text-emerald-400">{p.rankPoints}</td>
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {tab === 'wallet' && (
           <form onSubmit={handleWalletAdjustment} className="space-y-4 rounded-xl border border-emerald-900/60 bg-[#091c13] p-5">

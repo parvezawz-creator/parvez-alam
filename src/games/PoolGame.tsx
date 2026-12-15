@@ -1,10 +1,13 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Crown, Hand, Target, Users } from 'lucide-react';
+import { Crown, Hand, RefreshCw, Target, Users } from 'lucide-react';
+import { GamePlayModeBar, type PlayMode } from '../components/GamePlayModeBar.tsx';
 import { MultiplayerRoomBar } from '../components/MultiplayerRoomBar.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
 import { soundFx } from '../lib/sound.ts';
+import { pickPoolBotShot } from '../shared/gameBots.ts';
 import {
   createInitialPoolState,
+  executePoolShot,
   isValidCuePosition,
   POOL_BALL_R,
   POOL_HEAD_STRING_X,
@@ -37,23 +40,40 @@ const BALL_COLORS: Record<number, string> = {
 };
 
 export function PoolGame({ entryFee }: { entryFee: number }) {
-  const { user, activeRoom, sendWs, showToast } = usePlatform();
+  const { user, activeRoom, pendingInviteRoomCode, sendWs, showToast } = usePlatform();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const isPoolRoom = Boolean(activeRoom && activeRoom.gameId === 'pool');
   const room = isPoolRoom ? activeRoom! : null;
 
+  const [mode, setMode] = useState<PlayMode>(() =>
+    isPoolRoom || pendingInviteRoomCode ? 'online' : 'bot'
+  );
+  const [localPool, setLocalPool] = useState<PoolState>(() => createInitialPoolState());
+
+  useEffect(() => {
+    if (isPoolRoom || pendingInviteRoomCode) {
+      setMode('online');
+    }
+  }, [isPoolRoom, pendingInviteRoomCode]);
+
   const pool: PoolState = useMemo(() => {
-    if (room?.gameState && Array.isArray((room.gameState as Partial<PoolState>).balls)) {
+    if (mode === 'online' && room?.gameState && Array.isArray((room.gameState as Partial<PoolState>).balls)) {
       return room.gameState as unknown as PoolState;
     }
-    return createInitialPoolState();
-  }, [room]);
+    return localPool;
+  }, [mode, room, localPool]);
 
   const myPlayer = room?.players.find((p) => p.uid === user?.uid);
   const mySeat = myPlayer?.seat ?? 0;
-  const isActive = room?.status === 'active';
-  const isMyTurn = isActive && mySeat === pool.turnSeat && pool.winnerSeat === null;
+  const controlSeat = mode === 'online' ? mySeat : mode === 'bot' ? 0 : pool.turnSeat;
+  const isActive = mode === 'online' ? room?.status === 'active' : pool.winnerSeat === null;
+  const isMyTurn =
+    mode === 'online'
+      ? Boolean(room?.status === 'active' && mySeat === pool.turnSeat && pool.winnerSeat === null)
+      : mode === 'bot'
+        ? pool.turnSeat === 0 && pool.winnerSeat === null
+        : pool.winnerSeat === null;
 
   const [aimAngle, setAimAngle] = useState(0);
   const [shotPower, setShotPower] = useState(0.65);
@@ -101,6 +121,28 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [pool.lastShot]);
+
+  // Bot automated pool shot after previous shot animation ends
+  useEffect(() => {
+    if (mode !== 'bot' || localPool.winnerSeat !== null || localPool.turnSeat !== 1 || animatingShotId) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      const shot = pickPoolBotShot(localPool, 1);
+      const res = executePoolShot(
+        localPool,
+        1,
+        shot.angle,
+        shot.power,
+        `pbot_${Date.now()}_${localPool.shotCount + 1}`,
+        shot.cuePos
+      );
+      if (res.ok && res.state) {
+        setLocalPool(res.state);
+      }
+    }, 650);
+    return () => clearTimeout(timer);
+  }, [mode, localPool, animatingShotId]);
 
   const effectiveCueBall = useMemo(() => {
     const serverCue = pool.balls.find((b) => b.num === 0) || { num: 0, x: 225, y: 240, vx: 0, vy: 0, pocketed: false };
@@ -198,7 +240,6 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
         ctx.fillStyle = b.num >= 9 ? '#f8fafc' : baseColor;
         ctx.fill();
 
-        // Stripe band for balls 9..15
         if (b.num >= 9) {
           ctx.clip();
           ctx.fillStyle = baseColor;
@@ -212,7 +253,6 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
         ctx.lineWidth = b.num === 0 && pool.ballInHand && isMyTurn ? 2.5 : 1.2;
         ctx.stroke();
 
-        // Number circle on object balls 1..15
         if (b.num > 0) {
           ctx.beginPath();
           ctx.arc(b.x, b.y, 5.2, 0, Math.PI * 2);
@@ -226,12 +266,11 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
         }
       }
 
-      // Aim guide line & wooden Cue Stick when ready to shoot
+      // Aim guide line & wooden Cue Stick
       if (isMyTurn && !animatingShotId && !placeMode) {
         const cx = effectiveCueBall.x;
         const cy = effectiveCueBall.y;
 
-        // Raycast simple first-hit preview
         let hitDist = 260;
         const dx = Math.cos(aimAngle);
         const dy = Math.sin(aimAngle);
@@ -270,7 +309,6 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
         ctx.stroke();
         ctx.restore();
 
-        // Cue Stick behind cue ball
         const pullBack = 18 + shotPower * 42;
         const stickLen = 220;
         const tipX = cx - dx * pullBack;
@@ -319,9 +357,27 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
     };
   };
 
+  const restartLocalPool = () => {
+    lastShotIdRef.current = null;
+    animBallsRef.current = null;
+    setAnimatingShotId(null);
+    setCuePlacement(null);
+    setPlaceMode(false);
+    setAimAngle(0);
+    setLocalPool(createInitialPoolState());
+    soundFx.playClick();
+  };
+
+  const handleModeChange = (next: PlayMode) => {
+    setMode(next);
+    if (next !== 'online') {
+      restartLocalPool();
+    }
+  };
+
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!room) {
-      showToast('Create or join a coin room code to play 8 Ball Pool.', 'info');
+    if (mode === 'online' && !room) {
+      showToast('Create or join a Room Code to play online 8 Ball Pool.', 'info');
       return;
     }
     if (!isMyTurn || animatingShotId) return;
@@ -351,40 +407,69 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
   };
 
   const handleShoot = () => {
-    if (!room || !isMyTurn || animatingShotId) return;
+    if (!isMyTurn || animatingShotId) return;
     if (!cuePosValid) {
       showToast('Place the cue ball cleanly before shooting.', 'error');
       return;
     }
-    sendWs('pool:shoot', {
-      roomCode: room.roomCode,
-      angle: aimAngle,
-      power: shotPower,
-      cuePos: pool.ballInHand ? { x: effectiveCueBall.x, y: effectiveCueBall.y } : undefined,
-    });
+    const cuePos = pool.ballInHand ? { x: effectiveCueBall.x, y: effectiveCueBall.y } : undefined;
+    if (mode === 'online') {
+      if (!room) return;
+      sendWs('pool:shoot', {
+        roomCode: room.roomCode,
+        angle: aimAngle,
+        power: shotPower,
+        cuePos,
+      });
+    } else {
+      const res = executePoolShot(
+        localPool,
+        controlSeat,
+        aimAngle,
+        shotPower,
+        `plocal_${Date.now()}_${localPool.shotCount + 1}`,
+        cuePos
+      );
+      if (res.ok && res.state) {
+        setLocalPool(res.state);
+      } else if (res.error) {
+        showToast(res.error, 'error');
+      }
+    }
   };
 
   const solidsLeft = pool.balls.filter((b) => !b.pocketed && b.num >= 1 && b.num <= 7).length;
   const stripesLeft = pool.balls.filter((b) => !b.pocketed && b.num >= 9 && b.num <= 15).length;
 
+  const seatLabels: [string, string] =
+    mode === 'online'
+      ? [
+          `${room?.players[0]?.displayName || 'Seat 1'}${room?.players[0]?.uid === user?.uid ? ' (You)' : ''}`,
+          `${room?.players[1]?.displayName || 'Seat 2'}${room?.players[1]?.uid === user?.uid ? ' (You)' : ''}`,
+        ]
+      : mode === 'bot'
+        ? [`${user?.displayName || 'You'}`, 'Pool Bot (AI)']
+        : ['Player 1', 'Player 2'];
+
   return (
     <div>
-      <MultiplayerRoomBar
-        gameId="pool"
-        entryFee={entryFee}
-        playerCount={2}
-        stakeOptions={[25, 50, 100, 250, 500]}
-        allowPractice={false}
-        requireCoins={true}
+      <GamePlayModeBar
+        mode={mode}
+        onModeChange={handleModeChange}
+        onRestartLocal={restartLocalPool}
+        onlineLabel="2P Online (Room Code)"
+        offlineLabel="2P Offline Pass & Play"
       />
 
-      {!room && (
-        <div className="mb-5 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-800/60 bg-[#091c13] px-4 py-3 text-xs text-slate-300">
-          <span>
-            <strong className="text-emerald-300">Real 2P 8 Ball Pool:</strong> Aim anywhere on the felt, adjust shot power, and strike! Send a Room Code to invite a friend. No bots!
-          </span>
-          <span className="font-mono text-amber-300">90% Pot Winner</span>
-        </div>
+      {mode === 'online' && (
+        <MultiplayerRoomBar
+          gameId="pool"
+          entryFee={entryFee}
+          playerCount={2}
+          stakeOptions={[0, 25, 50, 100, 250, 500]}
+          allowPractice={false}
+          requireCoins={false}
+        />
       )}
 
       <div className="space-y-4">
@@ -435,22 +520,32 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
               )}
             </div>
 
-            <button
-              type="button"
-              disabled={!isMyTurn || Boolean(animatingShotId) || placeMode || !cuePosValid}
-              onClick={handleShoot}
-              className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <Target className="h-4 w-4" />
-              Shoot ({Math.round(shotPower * 100)}%)
-            </button>
+            <div className="flex items-center gap-2">
+              {mode !== 'online' && pool.winnerSeat !== null && (
+                <button
+                  type="button"
+                  onClick={restartLocalPool}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2.5 text-xs font-bold text-slate-950 hover:bg-amber-300"
+                >
+                  <RefreshCw className="h-3.5 w-3.5" /> Play Again
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!isMyTurn || Boolean(animatingShotId) || placeMode || !cuePosValid}
+                onClick={handleShoot}
+                className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-6 py-2.5 text-sm font-bold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Target className="h-4 w-4" />
+                Shoot ({Math.round(shotPower * 100)}%)
+              </button>
+            </div>
           </div>
         </div>
 
         {/* Table Status & Player Groups */}
         <div className="grid gap-4 md:grid-cols-3">
           {[0, 1].map((seatIdx) => {
-            const p = room?.players[seatIdx];
             const grp = pool.seatGroups[seatIdx];
             const isTurn = isActive && pool.turnSeat === seatIdx && pool.winnerSeat === null;
             const rem = grp === 'solid' ? solidsLeft : grp === 'stripe' ? stripesLeft : 7;
@@ -464,8 +559,7 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
                 <div className="flex items-center justify-between">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-white">
                     <Users className="h-3.5 w-3.5 text-emerald-400" />
-                    {p ? p.displayName : `Seat ${seatIdx + 1}`}
-                    {p?.uid === user?.uid ? ' (You)' : ''}
+                    {seatLabels[seatIdx]}
                   </span>
                   {pool.winnerSeat === seatIdx && <Crown className="h-4 w-4 text-amber-300" />}
                 </div>
@@ -482,11 +576,15 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
                 ? 'MATCH COMPLETE'
                 : animatingShotId
                   ? 'SHOT IN MOTION'
-                  : isMyTurn
-                    ? 'YOUR TURN TO AIM'
-                    : room?.status === 'waiting'
-                      ? 'WAITING FOR OPPONENT'
-                      : 'OPPONENT AIMING'}
+                  : mode === 'offline'
+                    ? `${pool.turnSeat === 0 ? 'PLAYER 1' : 'PLAYER 2'} TO AIM`
+                    : isMyTurn
+                      ? 'YOUR TURN TO AIM'
+                      : mode === 'online' && room?.status === 'waiting'
+                        ? 'WAITING FOR OPPONENT'
+                        : mode === 'bot'
+                          ? 'BOT AIMING'
+                          : 'OPPONENT AIMING'}
             </p>
             <p className="mt-1.5 leading-relaxed text-slate-200">{pool.lastEvent}</p>
           </div>

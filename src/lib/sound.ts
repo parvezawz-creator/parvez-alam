@@ -41,10 +41,22 @@ class SoundEngine {
     this.tone(620, 0.08, 'sine', 0.05, 0.04);
   }
 
-  playDiceRoll() {
-    for (let i = 0; i < 4; i++) {
-      this.tone(240 + i * 75, 0.05, 'square', 0.035, i * 0.045);
-    }
+  playDiceRoll(durationMs = 1000) {
+    const ctx = this.getCtx();
+    if (!ctx) return;
+    const totalSec = Math.max(0.35, durationMs / 1000);
+    const tapOffsets = [0, 0.07, 0.145, 0.225, 0.31, 0.4, 0.5, 0.61, 0.725, 0.84, 0.94];
+    tapOffsets.forEach((ratio, idx) => {
+      const delay = ratio * (totalSec * 0.96);
+      const isFinalSettle = idx === tapOffsets.length - 1;
+      const baseFreq = isFinalSettle ? 660 : 210 + ((idx * 97) % 230);
+      const dur = isFinalSettle ? 0.08 : 0.042;
+      const vol = isFinalSettle ? 0.065 : 0.045;
+      this.tone(baseFreq, dur, isFinalSettle ? 'triangle' : 'square', vol, delay);
+      if (!isFinalSettle) {
+        this.tone(baseFreq * 1.45, 0.025, 'triangle', 0.025, delay + 0.012);
+      }
+    });
   }
 
   playCapture() {
