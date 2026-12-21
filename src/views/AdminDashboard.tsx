@@ -123,7 +123,7 @@ export function AdminDashboard() {
   });
 
   // Admin Login / First-Run Setup Gate state
-  const [adminEmail, setAdminEmail] = useState('parvezawz@gmail.com');
+  const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [authSubmitting, setAuthSubmitting] = useState(false);
@@ -161,11 +161,6 @@ export function AdminDashboard() {
   const [notifMsg, setNotifMsg] = useState('');
   const [notifCat, setNotifCat] = useState<'system' | 'reward' | 'tournament' | 'security'>('system');
 
-  useEffect(() => {
-    if (adminAuthStatus?.adminEmail) {
-      setAdminEmail(adminAuthStatus.adminEmail);
-    }
-  }, [adminAuthStatus?.adminEmail]);
 
   useEffect(() => {
     setGameDrafts((prev) => {
@@ -443,7 +438,7 @@ export function AdminDashboard() {
               required
               value={adminEmail}
               onChange={(e) => setAdminEmail(e.target.value)}
-              placeholder="parvezawz@gmail.com"
+              placeholder="Enter admin email"
               className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3.5 py-2.5 text-xs text-slate-100 focus:border-emerald-400 focus:outline-none"
             />
           </div>

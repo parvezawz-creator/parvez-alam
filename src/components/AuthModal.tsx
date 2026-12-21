@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowRight, KeyRound, Lock, LogOut, Mail, Phone, RefreshCw, ShieldCheck, Smartphone, UserCheck, X } from 'lucide-react';
+import { ArrowRight, KeyRound, LogOut, Mail, Phone, RefreshCw, ShieldCheck, Smartphone, UserCheck, X } from 'lucide-react';
 import { type AuthModalTab, usePlatform } from '../context/PlatformContext.tsx';
 
 const COUNTRY_CODES = [
@@ -58,7 +58,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
   const [emailName, setEmailName] = useState('');
 
   // Admin login state
-  const [adminEmail, setAdminEmail] = useState('parvezawz@gmail.com');
+  const [adminEmail, setAdminEmail] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
 
@@ -66,12 +66,6 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (adminAuthStatus?.adminEmail) {
-      setAdminEmail(adminAuthStatus.adminEmail);
-    }
-  }, [adminAuthStatus?.adminEmail]);
 
   useEffect(() => {
     if (authModalOpen) {
@@ -269,57 +263,47 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
           </button>
         </div>
 
-        {/* Auth Method Tabs */}
-        <div className="grid grid-cols-4 gap-1 border-b border-emerald-900/60 bg-[#06150e] p-2">
-          <button
-            type="button"
-            onClick={() => switchTab('google')}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
-              activeTab === 'google'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
-            }`}
-          >
-            <UserCheck className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Google</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchTab('phone')}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
-              activeTab === 'phone'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
-            }`}
-          >
-            <Phone className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Mobile</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchTab('email')}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
-              activeTab === 'email'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
-            }`}
-          >
-            <Mail className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Email</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => switchTab('admin')}
-            className={`inline-flex items-center justify-center gap-1 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
-              activeTab === 'admin'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-amber-300/90 hover:bg-slate-800/60 hover:text-amber-200'
-            }`}
-          >
-            <Lock className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">Admin</span>
-          </button>
-        </div>
+        {/* Auth Method Tabs (player options only — Admin login lives solely inside the Admin Panel) */}
+        {activeTab !== 'admin' && (
+          <div className="grid grid-cols-3 gap-1 border-b border-emerald-900/60 bg-[#06150e] p-2">
+            <button
+              type="button"
+              onClick={() => switchTab('google')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+                activeTab === 'google'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
+              }`}
+            >
+              <UserCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Google</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('phone')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+                activeTab === 'phone'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
+              }`}
+            >
+              <Phone className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Mobile</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => switchTab('email')}
+              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-2 py-2 text-[11px] font-semibold transition-colors ${
+                activeTab === 'email'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-emerald-900/40 hover:text-white'
+              }`}
+            >
+              <Mail className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Email</span>
+            </button>
+          </div>
+        )}
 
         <div className="space-y-4 p-6">
           {errorMsg && (
@@ -680,7 +664,7 @@ export function AuthModal({ onAdminSuccess }: AuthModalProps) {
                         autoComplete="username"
                         value={adminEmail}
                         onChange={(e) => setAdminEmail(e.target.value)}
-                        placeholder="parvezawz@gmail.com"
+                        placeholder="Enter admin email"
                         className="mt-1 w-full rounded-lg border border-emerald-800/60 bg-[#05120c] px-3 py-2 text-xs text-white placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
                       />
                     </div>

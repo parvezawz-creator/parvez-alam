@@ -5,7 +5,6 @@ import {
   Coins,
   Gamepad2,
   HelpCircle,
-  Lock,
   ShieldCheck,
   Smartphone,
   Trophy,
@@ -135,14 +134,16 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => (isAdmin ? onNavigateSection('admin') : openAuthModal('admin'))}
-                className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-amber-400/40 bg-[#06150e] px-4 py-2.5 text-sm font-semibold text-amber-300 transition-colors hover:border-amber-400 hover:text-amber-200"
-              >
-                <Lock className="h-4 w-4" />
-                {isAdmin ? 'Admin Console' : 'Admin Login'}
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection('admin')}
+                  className="inline-flex items-center gap-2 whitespace-nowrap shrink-0 rounded-lg border border-amber-400/40 bg-[#06150e] px-4 py-2.5 text-sm font-semibold text-amber-300 transition-colors hover:border-amber-400 hover:text-amber-200"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  Admin Console
+                </button>
+              )}
             </div>
 
             <div className="mt-6 border-t border-emerald-900/60 pt-5">
@@ -505,15 +506,17 @@ export function WebsiteLandingView({ onLaunchGame, onNavigateSection }: WebsiteL
             <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-emerald-900/60 pt-3 text-xs text-slate-400">
               <span className="inline-flex items-center gap-1.5">
                 <ShieldCheck className="h-4 w-4 text-emerald-400" />
-                Protected by Firestore Rules &amp; Role-Based Admin Controls
+                Protected by Firestore Rules &amp; Server-Verified Controls
               </span>
-              <button
-                type="button"
-                onClick={() => onNavigateSection('admin')}
-                className="font-semibold text-slate-300 hover:text-white"
-              >
-                Admin Console →
-              </button>
+              {isAdmin && (
+                <button
+                  type="button"
+                  onClick={() => onNavigateSection('admin')}
+                  className="font-semibold text-slate-300 hover:text-white"
+                >
+                  Admin Console →
+                </button>
+              )}
             </div>
           </div>
         </div>

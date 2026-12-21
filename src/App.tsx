@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Coins, Lock, LogOut, ShieldCheck, Trophy, Volume2, VolumeX } from 'lucide-react';
+import { ArrowLeft, Coins, LogOut, ShieldCheck, Trophy, Volume2, VolumeX } from 'lucide-react';
 import { AuthModal } from './components/AuthModal.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { OfflineIndicator } from './components/MobileInstallControls.tsx';
@@ -30,6 +30,19 @@ import { WebsiteLandingView } from './views/WebsiteLandingView.tsx';
 
 type NavSection = 'lobby' | 'games' | 'tournaments' | 'wallet' | 'standings' | 'support' | 'admin' | 'docs';
 
+function isAdminEntryUrl(): boolean {
+  if (typeof window === 'undefined') return false;
+  const params = new URLSearchParams(window.location.search);
+  const path = window.location.pathname.replace(/\/+$/, '');
+  const hash = window.location.hash.replace(/\/+$/, '');
+  return (
+    params.get('admin') === '1' ||
+    params.get('admin') === 'true' ||
+    path === '/admin' ||
+    hash === '#/admin'
+  );
+}
+
 function PlatformShell() {
   const {
     user,
@@ -48,9 +61,33 @@ function PlatformShell() {
     toggleMute,
   } = usePlatform();
 
-  const [section, setSection] = useState<NavSection>('lobby');
+  const [adminRouteActive, setAdminRouteActive] = useState<boolean>(() => isAdminEntryUrl());
+  const [section, setSection] = useState<NavSection>(() => (isAdminEntryUrl() ? 'admin' : 'lobby'));
   const [activeGameId, setActiveGameId] = useState<GameId | null>(null);
   const [inviteHandled, setInviteHandled] = useState(false);
+
+  useEffect(() => {
+    const syncAdminRoute = () => {
+      const next = isAdminEntryUrl();
+      setAdminRouteActive(next);
+      if (next) {
+        setSection('admin');
+        setActiveGameId(null);
+      }
+    };
+    window.addEventListener('popstate', syncAdminRoute);
+    window.addEventListener('hashchange', syncAdminRoute);
+    return () => {
+      window.removeEventListener('popstate', syncAdminRoute);
+      window.removeEventListener('hashchange', syncAdminRoute);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (section === 'admin' && !isAdmin && !adminRouteActive) {
+      setSection('lobby');
+    }
+  }, [section, isAdmin, adminRouteActive]);
 
   useEffect(() => {
     if (inviteHandled || gameConfigs.length === 0) return;
@@ -113,6 +150,16 @@ function PlatformShell() {
   );
 
   const navigateTo = (next: NavSection) => {
+    if (next === 'admin' && !isAdmin && !adminRouteActive) {
+      setSection('lobby');
+      setActiveGameId(null);
+      return;
+    }
+    if (next === 'standings' && !isAdmin) {
+      setSection('lobby');
+      setActiveGameId(null);
+      return;
+    }
     setSection(next);
     setActiveGameId(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
@@ -183,7 +230,6 @@ function PlatformShell() {
               { id: 'wallet' as const, label: 'Wallet' },
               ...(isAdmin ? [{ id: 'standings' as const, label: 'Standings' }] : []),
               { id: 'support' as const, label: 'Support' },
-              { id: 'admin' as const, label: 'Admin' },
             ].map((item) => (
               <button
                 key={item.id}
@@ -201,7 +247,7 @@ function PlatformShell() {
           </nav>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2.5">
-            {isAdmin ? (
+            {isAdmin && (
               <button
                 type="button"
                 onClick={() => navigateTo('admin')}
@@ -209,15 +255,6 @@ function PlatformShell() {
               >
                 <ShieldCheck className="h-3.5 w-3.5" />
                 <span>Admin Panel</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => openAuthModal('admin')}
-                className="inline-flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg border border-emerald-800/60 bg-[#06150e] px-2.5 py-1.5 text-[11px] font-semibold text-slate-200 transition-colors hover:border-amber-400/60 hover:text-amber-200 sm:gap-1.5 sm:px-3 sm:py-2 sm:text-xs"
-              >
-                <Lock className="h-3.5 w-3.5 text-amber-400" />
-                <span>Admin</span>
               </button>
             )}
 
@@ -266,7 +303,7 @@ function PlatformShell() {
           { id: 'wallet' as const, label: 'Wallet' },
           ...(isAdmin ? [{ id: 'standings' as const, label: 'Ranks' }] : []),
           { id: 'support' as const, label: 'Help' },
-          { id: 'admin' as const, label: 'Admin' },
+          ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin' }] : []),
         ]).map((item) => (
           <button
             key={item.id}
@@ -371,7 +408,15 @@ function PlatformShell() {
         {section === 'wallet' && <WalletView />}
         {section === 'standings' && (isAdmin ? <LeaderboardView /> : <GameLobbyView onLaunchGame={launchGame} />)}
         {section === 'support' && <SupportView />}
-        {section === 'admin' && <AdminDashboard />}
+        {section === 'admin' &&
+          (isAdmin || adminRouteActive ? (
+            <AdminDashboard />
+          ) : (
+            <WebsiteLandingView
+              onLaunchGame={launchGame}
+              onNavigateSection={(next) => navigateTo(next)}
+            />
+          ))}
         {section === 'docs' && <DeliverablesView />}
       </main>
 
@@ -430,11 +475,13 @@ function PlatformShell() {
                   Android APK &amp; Source Docs
                 </button>
               </li>
-              <li>
-                <button type="button" onClick={() => navigateTo('admin')} className="hover:text-white">
-                  Admin Control Panel
-                </button>
-              </li>
+              {isAdmin && (
+                <li>
+                  <button type="button" onClick={() => navigateTo('admin')} className="hover:text-white">
+                    Admin Control Panel
+                  </button>
+                </li>
+              )}
             </ul>
           </div>
         </div>
