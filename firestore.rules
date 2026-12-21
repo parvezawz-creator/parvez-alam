@@ -239,6 +239,30 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidArenaRoom(data) {
+      return data.keys().hasAll(['roomCode', 'gameId', 'hostUid', 'isPrivate', 'status', 'maxPlayers', 'entryFee', 'potCoins', 'turnSeat', 'winnerUid', 'playerUids', 'playersJson', 'stateJson', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['roomCode', 'gameId', 'hostUid', 'isPrivate', 'status', 'maxPlayers', 'entryFee', 'potCoins', 'turnSeat', 'winnerUid', 'playerUids', 'playersJson', 'stateJson', 'createdAt', 'updatedAt']) &&
+        isValidId(data.roomCode) &&
+        data.roomCode.size() >= 4 && data.roomCode.size() <= 16 &&
+        data.gameId in ['ludo', 'chess', 'carrom', 'pool'] &&
+        isValidId(data.hostUid) &&
+        data.isPrivate is bool &&
+        data.status in ['waiting', 'active', 'completed', 'cancelled'] &&
+        data.maxPlayers is int &&
+        ((data.gameId == 'ludo' && data.maxPlayers >= 2 && data.maxPlayers <= 4) ||
+          (data.gameId in ['chess', 'carrom', 'pool'] && data.maxPlayers == 2)) &&
+        data.entryFee is int && data.entryFee >= 0 && data.entryFee <= 10000 &&
+        data.potCoins is int && data.potCoins >= 0 && data.potCoins <= 40000 &&
+        data.turnSeat is int && data.turnSeat >= 0 && data.turnSeat <= 3 &&
+        data.winnerUid is string && data.winnerUid.size() <= 128 &&
+        data.playerUids is list && data.playerUids.size() >= 1 && data.playerUids.size() <= 4 &&
+        data.playerUids[0] is string &&
+        data.playersJson is string && data.playersJson.size() >= 2 && data.playersJson.size() <= 4000 &&
+        data.stateJson is string && data.stateJson.size() >= 2 && data.stateJson.size() <= 60000 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     function isValidUpiAddress(upi) {
       return upi is string &&
         upi.size() >= 5 &&
@@ -580,6 +604,59 @@ service cloud.firestore {
           (request.auth.uid in existing().playerUids &&
             incoming().playerUids == existing().playerUids &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'turnSeat', 'winnerUid', 'potCoins', 'stateJson', 'updatedAt']))
+        );
+      allow delete: if false;
+    }
+
+    match /arenaRooms/{roomCode} {
+      allow get: if isValidId(roomCode) && isSignedIn();
+      allow list: if isSignedIn() && (
+        request.auth.uid in resource.data.playerUids ||
+        (resource.data.status == 'waiting' && resource.data.isPrivate == false)
+      );
+      allow create: if isValidId(roomCode) &&
+        isSignedIn() &&
+        isValidArenaRoom(incoming()) &&
+        incoming().roomCode == roomCode &&
+        incoming().hostUid == request.auth.uid &&
+        incoming().status == 'waiting' &&
+        incoming().turnSeat == 0 &&
+        incoming().winnerUid == '' &&
+        incoming().potCoins == incoming().entryFee &&
+        incoming().playerUids.size() == 1 &&
+        request.auth.uid in incoming().playerUids &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isValidId(roomCode) &&
+        isSignedIn() &&
+        isValidArenaRoom(incoming()) &&
+        incoming().roomCode == existing().roomCode &&
+        incoming().gameId == existing().gameId &&
+        incoming().hostUid == existing().hostUid &&
+        incoming().isPrivate == existing().isPrivate &&
+        incoming().maxPlayers == existing().maxPlayers &&
+        incoming().entryFee == existing().entryFee &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        existing().status in ['waiting', 'active'] &&
+        (
+          (existing().status == 'waiting' &&
+            existing().playerUids.size() < existing().maxPlayers &&
+            !(request.auth.uid in existing().playerUids) &&
+            request.auth.uid in incoming().playerUids &&
+            incoming().playerUids.size() == existing().playerUids.size() + 1 &&
+            incoming().potCoins == existing().potCoins + existing().entryFee &&
+            incoming().status in ['waiting', 'active'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['playerUids', 'playersJson', 'status', 'potCoins', 'stateJson', 'updatedAt'])) ||
+          (existing().status == 'waiting' &&
+            request.auth.uid in existing().playerUids &&
+            incoming().status == 'cancelled' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (request.auth.uid in existing().playerUids &&
+            incoming().playerUids == existing().playerUids &&
+            incoming().potCoins == existing().potCoins &&
+            incoming().status in ['active', 'completed'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'turnSeat', 'winnerUid', 'playersJson', 'stateJson', 'updatedAt']))
         );
       allow delete: if false;
     }

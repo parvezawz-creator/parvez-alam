@@ -373,6 +373,9 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        binding.swipeCloud.setOnChildScrollUpCallback { _, _ ->
+            binding.webViewArena.scrollY > 0
+        }
         binding.swipeCloud.setOnRefreshListener {
             binding.webViewArena.reload()
         }

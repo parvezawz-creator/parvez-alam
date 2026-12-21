@@ -389,7 +389,11 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
       showToast('Move the striker slider to an unobstructed spot on your baseline.', 'error');
       return;
     }
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported in WebView
+    }
     const pt = toCanonicalPoint(e.clientX, e.clientY);
     const dx = pt.x - strikerX;
     const dy = pt.y - getCarromBaselineY(controlSeat);
@@ -420,8 +424,12 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
       setAimDrag(null);
       return;
     }
-    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-      e.currentTarget.releasePointerCapture(e.pointerId);
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
     }
     const shot = aimDrag;
     setAimDrag(null);
@@ -472,7 +480,8 @@ export function CarromGame({ entryFee }: { entryFee: number }) {
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            className="aspect-square w-full touch-none cursor-crosshair rounded-xl"
+            onPointerCancel={() => setAimDrag(null)}
+            className="aspect-square w-full touch-none select-none cursor-crosshair rounded-xl"
           />
 
           {/* Striker Baseline Slider */}

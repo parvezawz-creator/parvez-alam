@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Gamepad2, KeyRound, LogOut, Search, Volume2, VolumeX } from 'lucide-react';
 import { GameArtwork } from '../components/GameArtwork.tsx';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { lookupFirestoreArenaRoom } from '../lib/firestoreRoomService.ts';
 import type { GameConfig, GameId } from '../shared/types.ts';
 
 export type LobbyCategoryFilter =
@@ -47,13 +48,30 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
     }
     setJoiningLobbyRoom(true);
     try {
-      const resp = await fetch(`/api/rooms/${encodeURIComponent(cleanCode)}`, { cache: 'no-store' });
-      if (!resp.ok) {
-        showToast('Room code not found on server. Ask friend to create a fresh code.', 'error');
+      let resolvedGameId: GameId | undefined;
+      try {
+        const resp = await fetch(`/api/rooms/${encodeURIComponent(cleanCode)}`, { cache: 'no-store' });
+        const ct = (resp.headers.get('content-type') || '').toLowerCase();
+        if (resp.ok && ct.includes('application/json')) {
+          const info = (await resp.json()) as { gameId?: GameId };
+          resolvedGameId = info.gameId;
+        }
+      } catch {
+        // fall through to cloud lookup
+      }
+
+      if (!resolvedGameId) {
+        const cloudInfo = await lookupFirestoreArenaRoom(cleanCode);
+        if (cloudInfo && !cloudInfo.cancelled) {
+          resolvedGameId = cloudInfo.gameId;
+        }
+      }
+
+      if (!resolvedGameId) {
+        showToast('Room code not found. Ask friend to create a fresh code.', 'error');
         return;
       }
-      const info = (await resp.json()) as { gameId?: GameId };
-      const targetGame = gameConfigs.find((g) => g.id === info.gameId && g.enabled);
+      const targetGame = gameConfigs.find((g) => g.id === resolvedGameId && g.enabled);
       if (!targetGame) {
         showToast('Game for this room code is unavailable.', 'error');
         return;
@@ -63,7 +81,7 @@ export function GameLobbyView({ onLaunchGame }: GameLobbyViewProps) {
         onLaunchGame(targetGame);
       }
     } catch {
-      showToast('Unable to check room code on server.', 'error');
+      showToast('Unable to check room code right now.', 'error');
     } finally {
       setJoiningLobbyRoom(false);
     }

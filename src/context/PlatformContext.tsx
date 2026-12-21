@@ -29,6 +29,17 @@ import {
   updateProfile,
   type ConfirmationResult,
 } from '../lib/firebase.ts';
+import {
+  applyFirestoreArenaAction,
+  cancelFirestoreArenaRoom,
+  createFirestoreArenaRoom,
+  findOrCreateFirestoreArenaRoom,
+  isArenaFirestoreGame,
+  joinFirestoreArenaRoom,
+  lookupFirestoreArenaRoom,
+  startFirestoreArenaRoomEarly,
+  subscribeFirestoreArenaRoom,
+} from '../lib/firestoreRoomService.ts';
 import { soundFx } from '../lib/sound.ts';
 import { DEFAULT_GAME_CONFIGS, DEFAULT_TOURNAMENTS } from '../shared/catalog.ts';
 import {
@@ -259,6 +270,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   const [backendAvailable, setBackendAvailable] = useState<boolean | null>(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [activeRoom, setActiveRoom] = useState<MultiplayerRoomState | null>(null);
+  const [roomTransport, setRoomTransport] = useState<'server' | 'firestore'>('server');
   const [colourRound, setColourRound] = useState<PredictionRoundState | null>(null);
   const [numberRound, setNumberRound] = useState<PredictionRoundState | null>(null);
   const [andarBaharRound, setAndarBaharRound] = useState<AndarBaharRoundState | null>(null);
@@ -287,6 +299,34 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
   walletRef.current = wallet;
   const activeRoomRef = useRef<MultiplayerRoomState | null>(null);
   activeRoomRef.current = activeRoom;
+  const roomTransportRef = useRef<'server' | 'firestore'>('server');
+  roomTransportRef.current = roomTransport;
+  const settledCloudRoomsRef = useRef<Set<string>>(
+    new Set(
+      (() => {
+        try {
+          const raw = typeof window !== 'undefined' ? window.localStorage.getItem('dhoom_settled_cloud_rooms_v1') : null;
+          const parsed = raw ? JSON.parse(raw) : [];
+          return Array.isArray(parsed) ? parsed.map(String) : [];
+        } catch {
+          return [];
+        }
+      })()
+    )
+  );
+  const markCloudRoomSettled = useCallback((key: string) => {
+    if (settledCloudRoomsRef.current.has(key)) return false;
+    settledCloudRoomsRef.current.add(key);
+    try {
+      const recent = Array.from(settledCloudRoomsRef.current).slice(-80);
+      if (typeof window !== 'undefined') {
+        window.localStorage.setItem('dhoom_settled_cloud_rooms_v1', JSON.stringify(recent));
+      }
+    } catch {
+      // ignore storage quota
+    }
+    return true;
+  }, []);
   const gameConfigsRef = useRef<GameConfig[]>(DEFAULT_GAME_CONFIGS);
   gameConfigsRef.current = gameConfigs;
   const backendAvailableRef = useRef<boolean | null>(null);
@@ -1389,10 +1429,87 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
     };
   }, [applyServerReceipt, showToast]);
 
-  // HTTP state sync fallback for active multiplayer rooms while WS is reconnecting
+  // Real-time Firestore room subscription when running on static hosts (Netlify / Vercel / Android)
   useEffect(() => {
     const code = activeRoom?.roomCode;
-    if (!code || wsConnected) return;
+    if (!code || roomTransport !== 'firestore' || !authReady || !user) return;
+    const unsub = subscribeFirestoreArenaRoom(
+      code,
+      ({ room: nextRoom, cancelled }) => {
+        const myUid = auth.currentUser?.uid;
+        if (cancelled) {
+          if (myUid && nextRoom.entryFee > 0 && nextRoom.players.some((p) => p.uid === myUid)) {
+            if (markCloudRoomSettled(`refund:${nextRoom.roomCode}:${myUid}`)) {
+              void applyServerReceipt(
+                {
+                  receiptId: `rcpt_cref_${nextRoom.roomCode}_${Date.now()}`,
+                  uid: myUid,
+                  action: 'room_refund',
+                  gameId: nextRoom.gameId,
+                  netCoins: nextRoom.entryFee,
+                  rankPointsDelta: 0,
+                  won: false,
+                  summary: `Refund for cancelled ${nextRoom.gameId} room ${nextRoom.roomCode}`,
+                  issuedAt: Date.now(),
+                  signature: 'firestore_arena_refund',
+                },
+                'multiplayer',
+                nextRoom.roomCode
+              );
+            }
+          }
+          setActiveRoom(null);
+          setRoomTransport('server');
+          showToast(`Room ${nextRoom.roomCode} was cancelled.`, 'info');
+          return;
+        }
+
+        setActiveRoom((prev) =>
+          !prev || prev.roomCode !== nextRoom.roomCode || nextRoom.updatedAt >= prev.updatedAt ? nextRoom : prev
+        );
+
+        if (nextRoom.status === 'completed' && myUid) {
+          const payoutCoins =
+            nextRoom.winnerUid === myUid && nextRoom.potCoins > 0
+              ? Math.max(nextRoom.entryFee, Math.round(nextRoom.potCoins * 0.9))
+              : 0;
+          const isTieWithFee = !nextRoom.winnerUid && nextRoom.entryFee > 0;
+          if (payoutCoins > 0 || isTieWithFee) {
+            if (markCloudRoomSettled(`win:${nextRoom.roomCode}:${myUid}`)) {
+              void applyServerReceipt(
+                {
+                  receiptId: `rcpt_cwin_${nextRoom.roomCode}_${Date.now()}`,
+                  uid: myUid,
+                  action: payoutCoins > 0 ? 'cloud_room_win' : 'room_refund',
+                  gameId: nextRoom.gameId,
+                  netCoins: payoutCoins > 0 ? payoutCoins : nextRoom.entryFee,
+                  rankPointsDelta: payoutCoins > 0 ? 30 : 5,
+                  won: payoutCoins > 0,
+                  summary:
+                    payoutCoins > 0
+                      ? `Won ${nextRoom.gameId.toUpperCase()} online room ${nextRoom.roomCode}`
+                      : `Draw refund for ${nextRoom.gameId.toUpperCase()} room ${nextRoom.roomCode}`,
+                  issuedAt: Date.now(),
+                  signature: 'firestore_arena_settle',
+                },
+                'multiplayer',
+                nextRoom.roomCode
+              );
+            }
+          }
+        }
+      },
+      (err) => {
+        console.warn('Firestore room sync error:', err);
+      }
+    );
+    return () => unsub();
+  }, [activeRoom?.roomCode, roomTransport, authReady, user, applyServerReceipt, markCloudRoomSettled, showToast]);
+
+  // HTTP state sync fallback for active server-hosted multiplayer rooms while WS is reconnecting
+  useEffect(() => {
+    const code = activeRoom?.roomCode;
+    if (!code || wsConnected || roomTransport === 'firestore' || backendAvailable === false) return;
     let cancelled = false;
     const pollRoom = async () => {
       try {
@@ -1415,7 +1532,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       cancelled = true;
       clearInterval(timer);
     };
-  }, [activeRoom?.roomCode, wsConnected]);
+  }, [activeRoom?.roomCode, wsConnected, roomTransport, backendAvailable]);
 
   // HTTP /api/rounds/current Polling + Vercel/Netlify Standalone 40s Engine Fallback
   useEffect(() => {
@@ -1646,27 +1763,105 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const sendWs = useCallback(
     (type: string, payload: Record<string, unknown> = {}) => {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
-        wsRef.current.send(JSON.stringify({ type, payload }));
+      // If active room lives in Firestore (Netlify/Vercel/Android cloud mode), route actions directly to Firestore
+      if (
+        type !== 'room:matchmake' &&
+        roomTransportRef.current === 'firestore' &&
+        auth.currentUser
+      ) {
+        const targetCode = String(payload.roomCode || activeRoomRef.current?.roomCode || '').trim().toUpperCase();
+        if (!targetCode) {
+          showToast('Create or join a room code first.', 'error');
+          return;
+        }
+        void applyFirestoreArenaAction({
+          roomCode: targetCode,
+          uid: auth.currentUser.uid,
+          type,
+          payload,
+        })
+          .then((nextRoom) => {
+            setActiveRoom(nextRoom);
+          })
+          .catch((err) => {
+            showToast(err instanceof Error ? err.message : 'Unable to apply move.', 'error');
+          });
         return;
       }
 
       if (type === 'room:matchmake') {
+        const reqGameId = String(payload.gameId || '') as GameId;
+        const useCloudDirectly =
+          isArenaFirestoreGame(reqGameId) &&
+          backendAvailableRef.current === false &&
+          Boolean(auth.currentUser);
         const displayName =
           auth.currentUser?.displayName ||
           auth.currentUser?.phoneNumber ||
           auth.currentUser?.email?.split('@')[0] ||
           'Player';
+
+        const runCloudMatchmake = () => {
+          if (!auth.currentUser || !isArenaFirestoreGame(reqGameId)) {
+            showToast('Sign in to play online.', 'error');
+            return;
+          }
+          void findOrCreateFirestoreArenaRoom({
+            gameId: reqGameId,
+            uid: auth.currentUser.uid,
+            displayName,
+            maxPlayers: typeof payload.maxPlayers === 'number' ? payload.maxPlayers : 2,
+            entryFee: typeof payload.entryFee === 'number' ? payload.entryFee : 0,
+          })
+            .then(({ room, created, rejoined }) => {
+              setRoomTransport('firestore');
+              setActiveRoom(room);
+              showToast(
+                rejoined
+                  ? `Reconnected to room ${room.roomCode}!`
+                  : created
+                    ? `Open room ${room.roomCode} created! Share code or wait for opponent.`
+                    : `Matched into room ${room.roomCode}!`,
+                'success'
+              );
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : 'Unable to find online match.', 'error');
+            });
+        };
+
+        if (useCloudDirectly) {
+          runCloudMatchmake();
+          return;
+        }
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+          setRoomTransport('server');
+          wsRef.current.send(JSON.stringify({ type, payload }));
+          return;
+        }
         void apiFetch<{ ok: boolean; room: MultiplayerRoomState }>('/api/rooms/matchmake', {
           method: 'POST',
           body: JSON.stringify({ ...payload, displayName }),
         })
           .then((res) => {
-            if (res.room) setActiveRoom(res.room);
+            if (res.room) {
+              setRoomTransport('server');
+              setActiveRoom(res.room);
+            }
           })
           .catch((err) => {
+            if (isArenaFirestoreGame(reqGameId) && auth.currentUser) {
+              setBackendAvailable(false);
+              runCloudMatchmake();
+              return;
+            }
             showToast(err instanceof Error ? err.message : 'Unable to find match.', 'error');
           });
+        return;
+      }
+
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+        wsRef.current.send(JSON.stringify({ type, payload }));
         return;
       }
 
@@ -1700,6 +1895,24 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           }
         })
         .catch((err) => {
+          if (
+            auth.currentUser &&
+            activeRoomRef.current &&
+            isArenaFirestoreGame(activeRoomRef.current.gameId) &&
+            backendAvailableRef.current === false
+          ) {
+            void applyFirestoreArenaAction({
+              roomCode: targetCode,
+              uid: auth.currentUser.uid,
+              type,
+              payload,
+            })
+              .then((nextRoom) => setActiveRoom(nextRoom))
+              .catch((e2) => {
+                showToast(e2 instanceof Error ? e2.message : 'Unable to apply move.', 'error');
+              });
+            return;
+          }
           showToast(err instanceof Error ? err.message : 'Action rejected by server.', 'error');
         });
     },
@@ -1708,8 +1921,11 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
 
   const leaveActiveRoom = useCallback(() => {
     const curr = activeRoomRef.current;
+    const wasFirestore = roomTransportRef.current === 'firestore';
     if (curr && curr.status === 'waiting') {
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
+      if (wasFirestore && auth.currentUser) {
+        void cancelFirestoreArenaRoom({ roomCode: curr.roomCode, uid: auth.currentUser.uid });
+      } else if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
         wsRef.current.send(JSON.stringify({ type: 'room:leave', payload: { roomCode: curr.roomCode } }));
       } else if (auth.currentUser) {
         void apiFetch<{ ok: boolean; receipt?: SignedReceipt }>(
@@ -1725,6 +1941,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }
     }
     setActiveRoom(null);
+    setRoomTransport('server');
   }, [apiFetch, applyServerReceipt]);
 
   const createMultiplayerRoom = useCallback(
@@ -1760,9 +1977,44 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         }
       }
 
+      const displayName =
+        current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player';
+
+      const createViaCloud = async () => {
+        if (!isArenaFirestoreGame(gameId)) {
+          throw new Error('Server API is unavailable on this static host for this game mode.');
+        }
+        const room = await createFirestoreArenaRoom({
+          gameId,
+          hostUid: current.uid,
+          hostDisplayName: displayName,
+          isPrivate,
+          maxPlayers,
+          entryFee: effectiveFee,
+        });
+        if (effectiveFee > 0) {
+          const ok = await deductEntryCoins(
+            effectiveFee,
+            gameId,
+            'game_entry',
+            `${isPrivate ? 'Private' : 'Online'} room ${room.roomCode} (${gameId})`
+          );
+          if (!ok) {
+            void cancelFirestoreArenaRoom({ roomCode: room.roomCode, uid: current.uid });
+            return;
+          }
+        }
+        setRoomTransport('firestore');
+        setActiveRoom(room);
+        showToast(`Room ${room.roomCode} created! Share the code with friends.`, 'success');
+      };
+
       try {
-        const displayName =
-          current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player';
+        if (backendAvailableRef.current === false && isArenaFirestoreGame(gameId)) {
+          await createViaCloud();
+          return;
+        }
+
         const res = await apiFetch<{ ok: boolean; room: MultiplayerRoomState }>('/api/rooms/create', {
           method: 'POST',
           body: JSON.stringify({
@@ -1790,12 +2042,23 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
             return;
           }
         }
+        setRoomTransport('server');
         setActiveRoom(res.room);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
           wsRef.current.send(JSON.stringify({ type: 'room:rejoin', payload: { roomCode: res.room.roomCode } }));
         }
         showToast(`Room ${res.room.roomCode} created! Share the code with friends.`, 'success');
       } catch (err) {
+        if (isArenaFirestoreGame(gameId)) {
+          try {
+            setBackendAvailable(false);
+            await createViaCloud();
+            return;
+          } catch (cloudErr) {
+            showToast(cloudErr instanceof Error ? cloudErr.message : 'Unable to create cloud room.', 'error');
+            return;
+          }
+        }
         showToast(err instanceof Error ? err.message : 'Unable to create room code.', 'error');
       }
     },
@@ -1814,9 +2077,65 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         showToast('Enter a valid 6-character room code.', 'error');
         return false;
       }
+      const displayName =
+        current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player';
+
+      const joinViaCloud = async (): Promise<boolean> => {
+        const cloudInfo = await lookupFirestoreArenaRoom(code);
+        if (!cloudInfo || cloudInfo.cancelled) {
+          showToast('Room code not found. Check code or ask host to create a fresh code.', 'error');
+          return false;
+        }
+        if (expectedGameId && cloudInfo.gameId !== expectedGameId) {
+          showToast(`This room code is for ${cloudInfo.gameId}, not ${expectedGameId}.`, 'error');
+          return false;
+        }
+        const alreadyInCloud = cloudInfo.playerUids.includes(current.uid);
+        if (!alreadyInCloud && cloudInfo.entryFee > 0) {
+          const currBal = walletRef.current?.coinBalance ?? 0;
+          if (currBal < cloudInfo.entryFee) {
+            showToast(`This room requires ${cloudInfo.entryFee} coins to join.`, 'error');
+            return false;
+          }
+        }
+        const joined = await joinFirestoreArenaRoom({
+          roomCode: code,
+          uid: current.uid,
+          displayName,
+          expectedGameId: expectedGameId || cloudInfo.gameId,
+        });
+        if (!joined.rejoined && !alreadyInCloud && cloudInfo.entryFee > 0) {
+          const ok = await deductEntryCoins(
+            cloudInfo.entryFee,
+            cloudInfo.gameId,
+            'game_entry',
+            `Joined room ${code}`
+          );
+          if (!ok) {
+            void cancelFirestoreArenaRoom({ roomCode: code, uid: current.uid });
+            return false;
+          }
+        }
+        setRoomTransport('firestore');
+        setActiveRoom(joined.room);
+        showToast(
+          joined.rejoined ? `Reconnected to room ${joined.room.roomCode}!` : `Joined room ${joined.room.roomCode}!`,
+          'success'
+        );
+        return true;
+      };
+
       try {
+        if (backendAvailableRef.current === false && (!expectedGameId || isArenaFirestoreGame(expectedGameId))) {
+          return await joinViaCloud();
+        }
+
         const resp = await fetch(`/api/rooms/${encodeURIComponent(code)}`, { cache: 'no-store' });
         if (!resp.ok || !isJsonResponse(resp)) {
+          if (!expectedGameId || isArenaFirestoreGame(expectedGameId)) {
+            if (!isJsonResponse(resp)) setBackendAvailable(false);
+            return await joinViaCloud();
+          }
           showToast('Room code not found on server. Check code or ask host to recreate.', 'error');
           return false;
         }
@@ -1846,8 +2165,6 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
-        const displayName =
-          current.displayName || current.phoneNumber || current.email?.split('@')[0] || 'Player';
         const joinRes = await apiFetch<{ ok: boolean; room: MultiplayerRoomState; rejoined?: boolean }>(
           '/api/rooms/join',
           {
@@ -1877,6 +2194,7 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
           }
         }
 
+        setRoomTransport('server');
         setActiveRoom(joinRes.room);
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {
           wsRef.current.send(JSON.stringify({ type: 'room:rejoin', payload: { roomCode: joinRes.room.roomCode } }));
@@ -1887,6 +2205,14 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
         );
         return true;
       } catch (err) {
+        if (!expectedGameId || isArenaFirestoreGame(expectedGameId)) {
+          try {
+            return await joinViaCloud();
+          } catch (cloudErr) {
+            showToast(cloudErr instanceof Error ? cloudErr.message : 'Unable to join room code.', 'error');
+            return false;
+          }
+        }
         showToast(err instanceof Error ? err.message : 'Unable to join room code.', 'error');
         return false;
       }
@@ -1905,6 +2231,16 @@ export function PlatformProvider({ children }: { children: React.ReactNode }) {
       }
       if (room.players.length < 2) {
         showToast('Wait for at least 2 players to join.', 'info');
+        return;
+      }
+      if (roomTransportRef.current === 'firestore') {
+        try {
+          const started = await startFirestoreArenaRoomEarly({ roomCode, uid: current.uid });
+          setActiveRoom(started);
+          showToast('Match started!', 'success');
+        } catch (err) {
+          showToast(err instanceof Error ? err.message : 'Unable to start match.', 'error');
+        }
         return;
       }
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN && wsAuthedRef.current) {

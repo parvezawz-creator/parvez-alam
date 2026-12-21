@@ -17,6 +17,7 @@ import { PoolGame } from './games/PoolGame.tsx';
 import { PredictionGames } from './games/PredictionGames.tsx';
 import { QuizGame } from './games/QuizGame.tsx';
 import { TournamentsView } from './games/TournamentsView.tsx';
+import { lookupFirestoreArenaRoom } from './lib/firestoreRoomService.ts';
 import { soundFx } from './lib/sound.ts';
 import type { GameConfig, GameId } from './shared/types.ts';
 import { AdminDashboard } from './views/AdminDashboard.tsx';
@@ -71,13 +72,26 @@ function PlatformShell() {
         }
 
         if (requestedRoom && /^[A-Z0-9_-]{4,16}$/.test(requestedRoom)) {
-          const resp = await fetch(`/api/rooms/${encodeURIComponent(requestedRoom)}`, { cache: 'no-store' });
-          if (resp.ok) {
-            const info = (await resp.json()) as { gameId?: GameId };
-            if (!cancelled && info.gameId && gameConfigs.some((g) => g.id === info.gameId && g.enabled)) {
-              setSection('games');
-              setActiveGameId(info.gameId);
+          let resolvedGameId: GameId | undefined;
+          try {
+            const resp = await fetch(`/api/rooms/${encodeURIComponent(requestedRoom)}`, { cache: 'no-store' });
+            const ct = (resp.headers.get('content-type') || '').toLowerCase();
+            if (resp.ok && ct.includes('application/json')) {
+              const info = (await resp.json()) as { gameId?: GameId };
+              resolvedGameId = info.gameId;
             }
+          } catch {
+            // fall through to Firestore lookup
+          }
+          if (!resolvedGameId && user) {
+            const cloudInfo = await lookupFirestoreArenaRoom(requestedRoom);
+            if (cloudInfo && !cloudInfo.cancelled) {
+              resolvedGameId = cloudInfo.gameId;
+            }
+          }
+          if (!cancelled && resolvedGameId && gameConfigs.some((g) => g.id === resolvedGameId && g.enabled)) {
+            setSection('games');
+            setActiveGameId(resolvedGameId);
           }
         }
       } catch {
@@ -91,7 +105,7 @@ function PlatformShell() {
     return () => {
       cancelled = true;
     };
-  }, [gameConfigs, inviteHandled]);
+  }, [gameConfigs, inviteHandled, user]);
 
   const activeGame = useMemo(
     () => gameConfigs.find((g) => g.id === activeGameId) || null,

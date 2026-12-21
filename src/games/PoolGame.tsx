@@ -84,6 +84,7 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
   const animBallsRef = useRef<PoolBall[] | null>(null);
   const lastShotIdRef = useRef<string | null>(null);
   const isDraggingAimRef = useRef(false);
+  const isDraggingCueRef = useRef(false);
 
   useEffect(() => {
     setCuePlacement(null);
@@ -381,8 +382,14 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
       return;
     }
     if (!isMyTurn || animatingShotId) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if unsupported in WebView
+    }
     const pt = toTablePoint(e.clientX, e.clientY);
     if (placeMode && pool.ballInHand) {
+      isDraggingCueRef.current = true;
       setCuePlacement(pt);
       return;
     }
@@ -393,7 +400,7 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isMyTurn || animatingShotId) return;
     const pt = toTablePoint(e.clientX, e.clientY);
-    if (placeMode && pool.ballInHand && e.buttons === 1) {
+    if (placeMode && pool.ballInHand && isDraggingCueRef.current) {
       setCuePlacement(pt);
       return;
     }
@@ -402,8 +409,16 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
     }
   };
 
-  const handlePointerUp = () => {
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     isDraggingAimRef.current = false;
+    isDraggingCueRef.current = false;
   };
 
   const handleShoot = () => {
@@ -481,7 +496,8 @@ export function PoolGame({ entryFee }: { entryFee: number }) {
             onPointerDown={handlePointerDown}
             onPointerMove={handlePointerMove}
             onPointerUp={handlePointerUp}
-            className="aspect-[11/6] w-full touch-none cursor-crosshair rounded-xl"
+            onPointerCancel={handlePointerUp}
+            className="aspect-[11/6] w-full touch-none select-none cursor-crosshair rounded-xl"
           />
 
           {/* Cue Controls Bar */}

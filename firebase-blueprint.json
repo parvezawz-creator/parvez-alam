@@ -233,6 +233,29 @@
       },
       "required": ["roomCode", "hostUid", "status", "maxPlayers", "entryFee", "potCoins", "turnSeat", "winnerUid", "playerUids", "stateJson", "createdAt", "updatedAt"]
     },
+    "ArenaRoom": {
+      "title": "ArenaRoom",
+      "description": "Shared real-time multiplayer room synced by Room Code via Firestore for Ludo, Chess, Carrom, and 8 Ball Pool across Netlify, Vercel, web, and Android.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "minLength": 4, "maxLength": 16, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "gameId": { "type": "string", "enum": ["ludo", "chess", "carrom", "pool"] },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPrivate": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["waiting", "active", "completed", "cancelled"] },
+        "maxPlayers": { "type": "integer" },
+        "entryFee": { "type": "integer" },
+        "potCoins": { "type": "integer" },
+        "turnSeat": { "type": "integer" },
+        "winnerUid": { "type": "string", "maxLength": 128 },
+        "playerUids": { "type": "array" },
+        "playersJson": { "type": "string", "minLength": 2, "maxLength": 4000 },
+        "stateJson": { "type": "string", "minLength": 2, "maxLength": 60000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["roomCode", "gameId", "hostUid", "isPrivate", "status", "maxPlayers", "entryFee", "potCoins", "turnSeat", "winnerUid", "playerUids", "playersJson", "stateJson", "createdAt", "updatedAt"]
+    },
     "UpiPaymentSettings": {
       "title": "UpiPaymentSettings",
       "description": "Admin-configured official UPI receiving account and limits for player deposits and withdrawals.",
@@ -329,6 +352,10 @@
     "/ludoRooms/{roomCode}": {
       "schema": { "$ref": "#/entities/LudoRoom" },
       "description": "Shared non-PII Room Code Ludo multiplayer sessions for cross-user gameplay."
+    },
+    "/arenaRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/ArenaRoom" },
+      "description": "Cross-device real-time multiplayer rooms for Ludo, Chess, Carrom, and 8 Ball Pool on Netlify/static hosts and Android."
     },
     "/platformSettings/{settingId}": {
       "schema": { "$ref": "#/entities/UpiPaymentSettings" },

@@ -432,7 +432,7 @@ export function LudoGame({ entryFee }: { entryFee: number }) {
       <div className="flex flex-col items-start gap-6 lg:flex-row">
         {/* 15x15 Ludo Board with Center Dice Roll */}
         <div className="w-full max-w-[540px] shrink-0 rounded-2xl border border-emerald-900/60 bg-[#091c13] p-3.5 shadow-xl">
-          <div className="relative aspect-square w-full overflow-hidden rounded-xl border-2 border-emerald-800/80 bg-[#04110b]">
+          <div className="relative aspect-square w-full select-none touch-manipulation overflow-hidden rounded-xl border-2 border-emerald-800/80 bg-[#04110b]">
             <div className="grid h-full w-full grid-cols-[repeat(15,minmax(0,1fr))] grid-rows-[repeat(15,minmax(0,1fr))]">
               {Array.from({ length: 15 }, (_, r) =>
                 Array.from({ length: 15 }, (_, c) => {

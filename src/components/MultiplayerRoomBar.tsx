@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Copy, Check, Users, Swords, KeyRound, Play, LogOut, Share2, Link2, RefreshCw, MessageCircle } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext.tsx';
+import { isArenaFirestoreGame, listFirestoreOpenRooms } from '../lib/firestoreRoomService.ts';
 import type { GameId } from '../shared/types.ts';
 
 interface OpenRoomSummary {
@@ -78,12 +79,25 @@ export function MultiplayerRoomBar({
     setLoadingOpen(true);
     try {
       const resp = await fetch(`/api/rooms/open/${encodeURIComponent(gameId)}`, { cache: 'no-store' });
-      if (resp.ok) {
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (resp.ok && ct.includes('application/json')) {
         const data = (await resp.json()) as { rooms?: OpenRoomSummary[] };
         setOpenRooms(data.rooms || []);
+        return;
+      }
+      if (user && isArenaFirestoreGame(gameId)) {
+        const cloudRooms = await listFirestoreOpenRooms(gameId);
+        setOpenRooms(cloudRooms);
       }
     } catch {
-      // ignore offline error
+      if (user && isArenaFirestoreGame(gameId)) {
+        try {
+          const cloudRooms = await listFirestoreOpenRooms(gameId);
+          setOpenRooms(cloudRooms);
+        } catch {
+          // ignore offline error
+        }
+      }
     } finally {
       setLoadingOpen(false);
     }
@@ -94,9 +108,9 @@ export function MultiplayerRoomBar({
     void fetchOpenRooms();
     const timer = setInterval(() => {
       void fetchOpenRooms();
-    }, 4500);
+    }, 5000);
     return () => clearInterval(timer);
-  }, [gameId, isThisGameRoom]);
+  }, [gameId, isThisGameRoom, user]);
 
   const handleMatchmake = async () => {
     if (roomBusy) return;
